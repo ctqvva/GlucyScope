@@ -1,0 +1,11 @@
+{
+  "/Users/ctqwa/Dev/Apple/GlucyScope/Sources/GlucyScope/GlucyScopeApp.swift" : {
+    "abi-baseline-json" : "/Users/ctqwa/Dev/Apple/GlucyScope/.build/out/Intermediates.noindex/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/GlucyScope.abi.json",
+    "const-values" : "/Users/ctqwa/Dev/Apple/GlucyScope/.build/out/Intermediates.noindex/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/GlucyScope-primary.swiftconstvalues",
+    "dependencies" : "/Users/ctqwa/Dev/Apple/GlucyScope/.build/out/Intermediates.noindex/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/GlucyScope-primary.d",
+    "diagnostics" : "/Users/ctqwa/Dev/Apple/GlucyScope/.build/out/Intermediates.noindex/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/GlucyScope-primary.dia",
+    "swiftdoc" : "/Users/ctqwa/Dev/Apple/GlucyScope/.build/out/Intermediates.noindex/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/GlucyScope.swiftdoc",
+    "swiftmodule" : "/Users/ctqwa/Dev/Apple/GlucyScope/.build/out/Intermediates.noindex/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/GlucyScope.swiftmodule",
+    "swiftsourceinfo" : "/Users/ctqwa/Dev/Apple/GlucyScope/.build/out/Intermediates.noindex/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/GlucyScope.swiftsourceinfo"
+  }
+}

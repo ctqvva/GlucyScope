@@ -1,0 +1,4 @@
+Target dependency graph (2 targets)
+Target 'AllExcludingTests' in project 'Aggregate'
+➜ Explicit dependency on target 'GlucyScope-product' in project 'GlucyScope'
+Target 'GlucyScope-product' in project 'GlucyScope' (no dependencies)

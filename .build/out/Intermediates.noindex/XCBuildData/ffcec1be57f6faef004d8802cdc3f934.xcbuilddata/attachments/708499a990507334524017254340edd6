@@ -1,0 +1,101 @@
+{
+  "" : {
+    "const-values" : "/Users/ctqwa/Dev/Apple/GlucyScope/.build/out/Intermediates.noindex/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/GlucyScope-primary.swiftconstvalues",
+    "dependencies" : "/Users/ctqwa/Dev/Apple/GlucyScope/.build/out/Intermediates.noindex/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/GlucyScope-primary.d",
+    "diagnostics" : "/Users/ctqwa/Dev/Apple/GlucyScope/.build/out/Intermediates.noindex/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/GlucyScope-primary.dia",
+    "emit-module-dependencies" : "/Users/ctqwa/Dev/Apple/GlucyScope/.build/out/Intermediates.noindex/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/GlucyScope-primary-emit-module.d",
+    "emit-module-diagnostics" : "/Users/ctqwa/Dev/Apple/GlucyScope/.build/out/Intermediates.noindex/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/GlucyScope-primary-emit-module.dia",
+    "pch" : "/Users/ctqwa/Dev/Apple/GlucyScope/.build/out/Intermediates.noindex/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/GlucyScope-primary-Bridging-header.pch",
+    "swift-dependencies" : "/Users/ctqwa/Dev/Apple/GlucyScope/.build/out/Intermediates.noindex/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/GlucyScope-primary.swiftdeps"
+  },
+  "/Users/ctqwa/Dev/Apple/GlucyScope/Sources/GlucyScope/GlucyScopeApp.swift" : {
+    "index-unit-output-path" : "/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/GlucyScopeApp.o",
+    "llvm-bc" : "/Users/ctqwa/Dev/Apple/GlucyScope/.build/out/Intermediates.noindex/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/GlucyScopeApp.bc",
+    "object" : "/Users/ctqwa/Dev/Apple/GlucyScope/.build/out/Intermediates.noindex/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/GlucyScopeApp.o"
+  },
+  "/Users/ctqwa/Dev/Apple/GlucyScope/Sources/GlucyScope/Models/AppConfiguration.swift" : {
+    "index-unit-output-path" : "/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/AppConfiguration.o",
+    "llvm-bc" : "/Users/ctqwa/Dev/Apple/GlucyScope/.build/out/Intermediates.noindex/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/AppConfiguration.bc",
+    "object" : "/Users/ctqwa/Dev/Apple/GlucyScope/.build/out/Intermediates.noindex/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/AppConfiguration.o"
+  },
+  "/Users/ctqwa/Dev/Apple/GlucyScope/Sources/GlucyScope/Models/Downsampler.swift" : {
+    "index-unit-output-path" : "/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/Downsampler.o",
+    "llvm-bc" : "/Users/ctqwa/Dev/Apple/GlucyScope/.build/out/Intermediates.noindex/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/Downsampler.bc",
+    "object" : "/Users/ctqwa/Dev/Apple/GlucyScope/.build/out/Intermediates.noindex/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/Downsampler.o"
+  },
+  "/Users/ctqwa/Dev/Apple/GlucyScope/Sources/GlucyScope/Models/GlucoseEntry.swift" : {
+    "index-unit-output-path" : "/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/GlucoseEntry.o",
+    "llvm-bc" : "/Users/ctqwa/Dev/Apple/GlucyScope/.build/out/Intermediates.noindex/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/GlucoseEntry.bc",
+    "object" : "/Users/ctqwa/Dev/Apple/GlucyScope/.build/out/Intermediates.noindex/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/GlucoseEntry.o"
+  },
+  "/Users/ctqwa/Dev/Apple/GlucyScope/Sources/GlucyScope/Models/GlucoseStats.swift" : {
+    "index-unit-output-path" : "/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/GlucoseStats.o",
+    "llvm-bc" : "/Users/ctqwa/Dev/Apple/GlucyScope/.build/out/Intermediates.noindex/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/GlucoseStats.bc",
+    "object" : "/Users/ctqwa/Dev/Apple/GlucyScope/.build/out/Intermediates.noindex/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/GlucoseStats.o"
+  },
+  "/Users/ctqwa/Dev/Apple/GlucyScope/Sources/GlucyScope/Models/TrendEngine.swift" : {
+    "index-unit-output-path" : "/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/TrendEngine.o",
+    "llvm-bc" : "/Users/ctqwa/Dev/Apple/GlucyScope/.build/out/Intermediates.noindex/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/TrendEngine.bc",
+    "object" : "/Users/ctqwa/Dev/Apple/GlucyScope/.build/out/Intermediates.noindex/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/TrendEngine.o"
+  },
+  "/Users/ctqwa/Dev/Apple/GlucyScope/Sources/GlucyScope/Services/AlertEngine.swift" : {
+    "index-unit-output-path" : "/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/AlertEngine.o",
+    "llvm-bc" : "/Users/ctqwa/Dev/Apple/GlucyScope/.build/out/Intermediates.noindex/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/AlertEngine.bc",
+    "object" : "/Users/ctqwa/Dev/Apple/GlucyScope/.build/out/Intermediates.noindex/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/AlertEngine.o"
+  },
+  "/Users/ctqwa/Dev/Apple/GlucyScope/Sources/GlucyScope/Services/GlucoseStore.swift" : {
+    "index-unit-output-path" : "/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/GlucoseStore.o",
+    "llvm-bc" : "/Users/ctqwa/Dev/Apple/GlucyScope/.build/out/Intermediates.noindex/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/GlucoseStore.bc",
+    "object" : "/Users/ctqwa/Dev/Apple/GlucyScope/.build/out/Intermediates.noindex/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/GlucoseStore.o"
+  },
+  "/Users/ctqwa/Dev/Apple/GlucyScope/Sources/GlucyScope/Services/StorageManager.swift" : {
+    "index-unit-output-path" : "/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/StorageManager.o",
+    "llvm-bc" : "/Users/ctqwa/Dev/Apple/GlucyScope/.build/out/Intermediates.noindex/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/StorageManager.bc",
+    "object" : "/Users/ctqwa/Dev/Apple/GlucyScope/.build/out/Intermediates.noindex/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/StorageManager.o"
+  },
+  "/Users/ctqwa/Dev/Apple/GlucyScope/Sources/GlucyScope/Services/TelemetryClient.swift" : {
+    "index-unit-output-path" : "/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/TelemetryClient.o",
+    "llvm-bc" : "/Users/ctqwa/Dev/Apple/GlucyScope/.build/out/Intermediates.noindex/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/TelemetryClient.bc",
+    "object" : "/Users/ctqwa/Dev/Apple/GlucyScope/.build/out/Intermediates.noindex/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/TelemetryClient.o"
+  },
+  "/Users/ctqwa/Dev/Apple/GlucyScope/Sources/GlucyScope/Views/Glass.swift" : {
+    "index-unit-output-path" : "/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/Glass.o",
+    "llvm-bc" : "/Users/ctqwa/Dev/Apple/GlucyScope/.build/out/Intermediates.noindex/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/Glass.bc",
+    "object" : "/Users/ctqwa/Dev/Apple/GlucyScope/.build/out/Intermediates.noindex/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/Glass.o"
+  },
+  "/Users/ctqwa/Dev/Apple/GlucyScope/Sources/GlucyScope/Views/MenuBarLabelView.swift" : {
+    "index-unit-output-path" : "/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/MenuBarLabelView.o",
+    "llvm-bc" : "/Users/ctqwa/Dev/Apple/GlucyScope/.build/out/Intermediates.noindex/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/MenuBarLabelView.bc",
+    "object" : "/Users/ctqwa/Dev/Apple/GlucyScope/.build/out/Intermediates.noindex/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/MenuBarLabelView.o"
+  },
+  "/Users/ctqwa/Dev/Apple/GlucyScope/Sources/GlucyScope/Views/PopoverChartView.swift" : {
+    "index-unit-output-path" : "/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/PopoverChartView.o",
+    "llvm-bc" : "/Users/ctqwa/Dev/Apple/GlucyScope/.build/out/Intermediates.noindex/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/PopoverChartView.bc",
+    "object" : "/Users/ctqwa/Dev/Apple/GlucyScope/.build/out/Intermediates.noindex/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/PopoverChartView.o"
+  },
+  "/Users/ctqwa/Dev/Apple/GlucyScope/Sources/GlucyScope/Views/PopoverRootView.swift" : {
+    "index-unit-output-path" : "/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/PopoverRootView.o",
+    "llvm-bc" : "/Users/ctqwa/Dev/Apple/GlucyScope/.build/out/Intermediates.noindex/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/PopoverRootView.bc",
+    "object" : "/Users/ctqwa/Dev/Apple/GlucyScope/.build/out/Intermediates.noindex/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/PopoverRootView.o"
+  },
+  "/Users/ctqwa/Dev/Apple/GlucyScope/Sources/GlucyScope/Views/ReadingsStreamView.swift" : {
+    "index-unit-output-path" : "/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/ReadingsStreamView.o",
+    "llvm-bc" : "/Users/ctqwa/Dev/Apple/GlucyScope/.build/out/Intermediates.noindex/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/ReadingsStreamView.bc",
+    "object" : "/Users/ctqwa/Dev/Apple/GlucyScope/.build/out/Intermediates.noindex/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/ReadingsStreamView.o"
+  },
+  "/Users/ctqwa/Dev/Apple/GlucyScope/Sources/GlucyScope/Views/SettingsWindowView.swift" : {
+    "index-unit-output-path" : "/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/SettingsWindowView.o",
+    "llvm-bc" : "/Users/ctqwa/Dev/Apple/GlucyScope/.build/out/Intermediates.noindex/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/SettingsWindowView.bc",
+    "object" : "/Users/ctqwa/Dev/Apple/GlucyScope/.build/out/Intermediates.noindex/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/SettingsWindowView.o"
+  },
+  "/Users/ctqwa/Dev/Apple/GlucyScope/Sources/GlucyScope/Views/Theme.swift" : {
+    "index-unit-output-path" : "/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/Theme.o",
+    "llvm-bc" : "/Users/ctqwa/Dev/Apple/GlucyScope/.build/out/Intermediates.noindex/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/Theme.bc",
+    "object" : "/Users/ctqwa/Dev/Apple/GlucyScope/.build/out/Intermediates.noindex/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/Theme.o"
+  },
+  "/Users/ctqwa/Dev/Apple/GlucyScope/Sources/GlucyScope/Views/WorkbenchWindowView.swift" : {
+    "index-unit-output-path" : "/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/WorkbenchWindowView.o",
+    "llvm-bc" : "/Users/ctqwa/Dev/Apple/GlucyScope/.build/out/Intermediates.noindex/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/WorkbenchWindowView.bc",
+    "object" : "/Users/ctqwa/Dev/Apple/GlucyScope/.build/out/Intermediates.noindex/GlucyScope.build/Release/GlucyScope-p.build/Objects-normal/arm64/WorkbenchWindowView.o"
+  }
+}
