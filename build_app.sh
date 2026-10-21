@@ -22,13 +22,16 @@ detect_identity() {
     local probe; probe="$(mktemp -t glucyscope_id).txt"
     echo probe > "$probe"
     local cand
-    # 1) Trusted identities (Developer ID / already-trusted dev certs).
+    # 1) Valid identities, by SHA-1 (names can be ambiguous: renewing a dev
+    #    cert leaves two identities with the identical common name).
+    #    "0 valid" usually means the Apple WWDR G3 intermediate is missing:
+    #    https://www.apple.com/certificateauthority/AppleWWDRCAG3.cer
     while IFS= read -r cand; do
         [ -z "$cand" ] && continue
         if codesign -f -s "$cand" "$probe" >/dev/null 2>&1; then
             rm -f "$probe"; echo "$cand"; return
         fi
-    done < <(security find-identity -v -p codesigning 2>/dev/null | grep -oE '"[^"]+"' | tr -d '"')
+    done < <(security find-identity -v -p codesigning 2>/dev/null | grep -oE '[0-9A-F]{40}')
     # 2) Untrusted "Apple Development" certs (CN, and CN without team suffix).
     while IFS= read -r cand; do
         [ -z "$cand" ] && continue
@@ -97,17 +100,19 @@ cat > "$BUNDLE/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-echo "==> Codesigning ($CODESIGN_IDENTITY)..."
-codesign --force --deep --sign "$CODESIGN_IDENTITY" "$BUNDLE"
-
 echo "==> Building widgets (GlucyScopeWidgets.appex)..."
 WIDGET_BUNDLE="$BUNDLE/Contents/PlugIns/GlucyScopeWidgets.appex"
 mkdir -p "$WIDGET_BUNDLE/Contents/MacOS"
 SDK_PATH="$(xcrun --show-sdk-path)"
+ARCH="$(uname -m)"
 # Shared models compile straight into the extension (no new persistence,
 # no preferences access — it only renders widget_state.json).
+# The appex MUST be a Mach-O executable (LC_MAIN via @main WidgetBundle),
+# not an MH_BUNDLE: ExtensionKit launches it as its own process.
 # shellcheck disable=SC2086
-swiftc -sdk "$SDK_PATH" -target arm64-apple-macosx14.0 -O \
+swiftc -sdk "$SDK_PATH" -target "$ARCH-apple-macosx14.0" -O \
+    -parse-as-library -application-extension \
+    -module-name GlucyScopeWidgets \
     Sources/GlucyScope/Models/GlucoseEntry.swift \
     Sources/GlucyScope/Models/TrendEngine.swift \
     Sources/GlucyScope/Models/GlucoseStats.swift \
@@ -118,7 +123,6 @@ swiftc -sdk "$SDK_PATH" -target arm64-apple-macosx14.0 -O \
     Sources/GlucyScope/Views/Sparkline.swift \
     Sources/GlucyScopeWidgets/GlucyScopeWidgets.swift \
     -framework SwiftUI -framework WidgetKit -framework AppKit \
-    -Xlinker -bundle \
     -o "$WIDGET_BUNDLE/Contents/MacOS/GlucyScopeWidgets"
 
 cat > "$WIDGET_BUNDLE/Contents/Info.plist" <<PLIST
@@ -126,13 +130,16 @@ cat > "$WIDGET_BUNDLE/Contents/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+    <key>CFBundleDevelopmentRegion</key><string>en</string>
     <key>CFBundleName</key><string>GlucyScopeWidgets</string>
-    <key>CFBundleDisplayName</key><string>GlucyScopeWidgets</string>
+    <key>CFBundleDisplayName</key><string>GlucyScope</string>
     <key>CFBundleIdentifier</key><string>com.glucyscope.app.widgets</string>
+    <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>CFBundleVersion</key><string>$BUILD_TAG</string>
     <key>CFBundleShortVersionString</key><string>1.0</string>
     <key>CFBundlePackageType</key><string>XPC!</string>
     <key>CFBundleExecutable</key><string>GlucyScopeWidgets</string>
+    <key>CFBundleSupportedPlatforms</key><array><string>MacOSX</string></array>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>NSExtension</key>
     <dict>
@@ -142,27 +149,50 @@ cat > "$WIDGET_BUNDLE/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-echo "==> Re-signing with widgets embedded..."
-codesign --force --deep --sign "$CODESIGN_IDENTITY" "$BUNDLE"
+# WidgetKit refuses unsandboxed extensions. The only file access the widget
+# needs is read-only on the app's Application Support folder.
+WIDGET_ENTITLEMENTS="$(mktemp -t glucyscope_widget).entitlements"
+cat > "$WIDGET_ENTITLEMENTS" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>com.apple.security.app-sandbox</key><true/>
+    <key>com.apple.security.temporary-exception.files.home-relative-path.read-only</key>
+    <array><string>/Library/Application Support/GlucyScope/</string></array>
+</dict>
+</plist>
+PLIST
+
+# Sign inside-out WITHOUT --deep: --deep re-signs nested code and silently
+# drops the appex entitlements (no sandbox → extension never registers).
+echo "==> Codesigning ($CODESIGN_IDENTITY)..."
+codesign --force --sign "$CODESIGN_IDENTITY" --options runtime \
+    --entitlements "$WIDGET_ENTITLEMENTS" "$WIDGET_BUNDLE"
+codesign --force --sign "$CODESIGN_IDENTITY" --options runtime "$BUNDLE"
+rm -f "$WIDGET_ENTITLEMENTS"
 codesign --verify --deep --strict "$BUNDLE" && echo "codesign OK"
-file "$WIDGET_BUNDLE/Contents/MacOS/GlucyScopeWidgets" | grep -q "bundle" && echo "appex bundle OK"
+codesign -d --entitlements - "$WIDGET_BUNDLE" 2>/dev/null | grep -q app-sandbox && echo "appex sandboxed OK"
+file "$WIDGET_BUNDLE/Contents/MacOS/GlucyScopeWidgets" | grep -q "executable" && echo "appex executable OK"
 
 if [ "$INSTALL" = "1" ]; then
     echo "==> Installing to /Applications (canonical location for widget discovery)..."
+    pkill -x GlucyScope 2>/dev/null || true
     rm -rf /Applications/GlucyScope.app
     cp -R "$BUNDLE" /Applications/GlucyScope.app
     LSREG=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
-    "$LSREG" -f /Applications/GlucyScope.app
+    "$LSREG" -f -R -trusted /Applications/GlucyScope.app
     pluginkit -a /Applications/GlucyScope.app/Contents/PlugIns/GlucyScopeWidgets.appex || true
-    sleep 2
-    if pluginkit -m 2>/dev/null | grep -qi glucy; then
+    open /Applications/GlucyScope.app
+    sleep 3
+    if pluginkit -m -p com.apple.widgetkit-extension -i com.glucyscope.app.widgets 2>/dev/null | grep -q glucyscope; then
         echo "widget registered OK"
     else
-        echo "NOTE: extension not yet in pluginkit DB (re-run after restart if missing)"
+        echo "NOTE: extension not yet in pluginkit DB — check: pluginkit -mAvvv -i com.glucyscope.app.widgets"
     fi
     echo "==> Refreshing widget gallery (no relogin)..."
-    killall notificationcenter 2>/dev/null || true
-    killall Wallpaper 2>/dev/null || true
+    killall chronod 2>/dev/null || true
+    killall NotificationCenter 2>/dev/null || true
 fi
 
 echo "==> Done: $BUNDLE"

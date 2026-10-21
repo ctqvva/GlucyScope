@@ -26,6 +26,7 @@ public final class GlucoseStore {
     private let storage = StorageManager.shared
     private var pollTask: Task<Void, Never>?
     private var didColdStart = false
+    private var lastWidgetReloadKey: Int64?
 
     private init() {
         self.config = ConfigurationStore.load()
@@ -197,6 +198,7 @@ public final class GlucoseStore {
 
     public func saveConfiguration() {
         ConfigurationStore.save(config)
+        publishGlanceSnapshot(force: true)
         // Re-prune on retention change.
         entries = storage.prune(entries, retentionDays: config.sanitizedRetentionDays)
         storage.saveEntries(entries, retentionDays: config.sanitizedRetentionDays)
@@ -205,9 +207,11 @@ public final class GlucoseStore {
     // MARK: Widgets
 
     /// Precompute the glance payload for the WidgetKit extension and poke it.
-    /// Cheap (LTTB-64 sparkline + 24h stats) and safe to call on every merge;
-    /// WidgetKit throttles actual refreshes itself.
-    public func publishGlanceSnapshot() {
+    /// The snapshot file is rewritten on every merge (cheap: LTTB-64 sparkline
+    /// + 24h stats), but timelines are only reloaded when a new reading lands
+    /// or display settings change — WidgetKit budgets reloads, and a reload on
+    /// every 15 s poll would exhaust it.
+    public func publishGlanceSnapshot(force: Bool = false) {
         GlanceSnapshotStore.write(.build(
             entries: entries,
             useMmol: config.useMmol,
@@ -215,6 +219,10 @@ public final class GlucoseStore {
             highMmol: config.highThreshold,
             metrics: latestMetrics
         ))
-        WidgetCenter.shared.reloadAllTimelines()
+        let key = entries.last?.date
+        if force || key != lastWidgetReloadKey {
+            lastWidgetReloadKey = key
+            WidgetCenter.shared.reloadAllTimelines()
+        }
     }
 }
