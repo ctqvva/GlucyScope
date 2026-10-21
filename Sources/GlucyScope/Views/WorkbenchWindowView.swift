@@ -13,6 +13,7 @@ enum WorkbenchMode: String, CaseIterable, Identifiable {
 struct WorkbenchWindowView: View {
     @Environment(GlucoseStore.self) private var store
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dismissWindow) private var dismissWindow
 
     @State private var mode: WorkbenchMode = .timeline
     @State private var selectedHours: Double = 24
@@ -40,6 +41,10 @@ struct WorkbenchWindowView: View {
         .frame(minWidth: 1100, minHeight: 620)
         .frame(width: 1320, height: 720)
         .background(palette.background.opacity(0.4))
+        .onAppear {
+            NSApp.setActivationPolicy(.accessory)
+            NSApp.activate(ignoringOtherApps: true)
+        }
     }
 
     // MARK: Toolbar

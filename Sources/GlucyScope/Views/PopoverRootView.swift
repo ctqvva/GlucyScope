@@ -40,21 +40,27 @@ struct PopoverRootView: View {
                 .foregroundStyle(palette.textLabel)
             if store.isLoading { ProgressView().scaleEffect(0.5).frame(width: 12, height: 12) }
             Button {
-                NSApp.activate(ignoringOtherApps: true)
-                openWindow(id: "workbench")
+                AuxiliaryWindowController.shared.showWorkbench()
             } label: {
                 Label("Workbench", systemImage: "chart.bar.xaxis")
             }
             .adaptiveGlassButton()
             .controlSize(.mini)
             Button {
-                NSApp.activate(ignoringOtherApps: true)
-                openWindow(id: "settings")
+                AuxiliaryWindowController.shared.showSettings()
             } label: {
                 Label("Settings", systemImage: "gear")
             }
             .adaptiveGlassButton()
             .controlSize(.mini)
+            Button {
+                GlancePanelController.shared.toggle()
+            } label: {
+                Label("Glance", systemImage: "rectangle.on.rectangle")
+            }
+            .adaptiveGlassButton()
+            .controlSize(.mini)
+            .help("Floating desktop glance (always on top)")
             Button {
                 NSApplication.shared.terminate(nil)
             } label: {
