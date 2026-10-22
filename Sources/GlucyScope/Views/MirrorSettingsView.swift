@@ -1,0 +1,237 @@
+import SwiftUI
+
+// MARK: - JugglucoNG companion settings (Form sections)
+
+struct MirrorSettingsSections: View {
+    @State private var mirror = MirrorController.shared
+    @State private var showNetwork = false
+
+    var body: some View {
+        pairingSection
+        if !mirror.sensors.isEmpty { sensorSection }
+        networkSection
+    }
+
+    // MARK: Pairing
+
+    private var pairingSection: some View {
+        Section {
+            ForEach(mirror.pairings) { pairing in
+                pairingRow(pairing)
+            }
+            if let advertising = mirror.advertisingPairing {
+                VStack(alignment: .leading, spacing: 6) {
+                    Label("Visible to phones nearby as “GlucyScope on \(Host.current().localizedName ?? "Mac")”",
+                          systemImage: "dot.radiowaves.left.and.right")
+                        .font(ThemeFont.ui(12, weight: .medium))
+                    Text("On the phone: JugglucoNG → Settings → Exchange data → Mirror. Under nearby devices, tap GlucyScope and confirm. Both devices must be on the same Wi-Fi for this step; afterwards the phone is reached from anywhere.")
+                        .font(ThemeFont.ui(11))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        Text(mirror.statuses[advertising.id]?.summary ?? "Waiting for phone")
+                            .font(ThemeFont.mono(10)).foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Stop") { mirror.stopAdvertising() }.controlSize(.small)
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+            ForEach(mirror.discovered.filter { phone in
+                !mirror.pairings.contains { $0.name == phone.name && $0.kind == phone.kind }
+            }) { phone in
+                HStack {
+                    Label(phone.name, systemImage: "iphone.radiowaves.left.and.right")
+                    Text(phone.kind == .hybrid ? "Hybrid" : "Local network")
+                        .font(ThemeFont.mono(10)).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Connect") { mirror.addDiscovered(phone) }.controlSize(.small)
+                }
+            }
+            HStack {
+                Button {
+                    mirror.pairNewPhone()
+                } label: {
+                    Label("Pair JugglucoNG phone", systemImage: "plus.circle")
+                }
+                .adaptiveGlassButton()
+                .disabled(mirror.advertisingPairing != nil)
+                if let pairing = mirror.pairings.first(where: { $0.kind == .hybrid }), mirror.advertisingPairing == nil {
+                    Button("Show to phone again") { mirror.advertise(pairing) }
+                        .controlSize(.small)
+                }
+            }
+        } header: {
+            Label("JugglucoNG", systemImage: "antenna.radiowaves.left.and.right")
+        } footer: {
+            Text("Receives every sensor JugglucoNG mirrors (Clone), including auto and raw lanes and calibrations. Hybrid connections use the LAN when both devices are home and the rendezvous server with STUN/TURN elsewhere; glucose data stays end-to-end encrypted. Phones that turn on “Broadcast on Network” appear here for local-only connections.")
+                .font(ThemeFont.ui(10))
+        }
+    }
+
+    private func pairingRow(_ pairing: MirrorPairing) -> some View {
+        let status = mirror.statuses[pairing.id] ?? .idle
+        return HStack(spacing: 8) {
+            Circle()
+                .fill(status.isConnected ? Color.green : (pairing.enabled ? Color.orange : Color.gray))
+                .frame(width: 7, height: 7)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(pairing.name).font(ThemeFont.ui(12, weight: .medium))
+                Text("\(pairing.kind == .hybrid ? "Hybrid" : "Local") · \(pairing.enabled ? status.summary : "Disabled")")
+                    .font(ThemeFont.mono(10)).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Toggle("", isOn: Binding(get: { pairing.enabled }, set: { mirror.setEnabled($0, for: pairing.id) }))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+            Button(role: .destructive) { mirror.remove(pairing.id) } label: { Image(systemName: "trash") }
+                .buttonStyle(.borderless)
+                .help("Forget this phone (delete the pairing on the phone too)")
+        }
+    }
+
+    // MARK: Sensor + lane
+
+    private var sensorSection: some View {
+        Section {
+            Picker("Sensor", selection: Binding(
+                get: { mirror.selectedSensor?.name ?? "" },
+                set: { mirror.selectedSensorName = $0 })) {
+                ForEach(mirror.sensors.reversed()) { sensor in
+                    Text(sensorLabel(sensor)).tag(sensor.name)
+                }
+            }
+            Picker("Value", selection: $mirror.lane) {
+                ForEach(MirrorLane.allCases) { lane in Text(lane.title).tag(lane) }
+            }
+            if let sensor = mirror.selectedSensor {
+                LabeledContent("Phone shows", value: viewModeName(sensor.viewMode))
+                    .font(ThemeFont.mono(10))
+                LabeledContent("Calibration", value: calibrationSummary(sensor))
+                    .font(ThemeFont.mono(10))
+            }
+        } header: {
+            Label("Mirrored sensors", systemImage: "sensor.tag.radiowaves.forward")
+        } footer: {
+            Text("“Same as phone” follows the sensor's JugglucoNG view mode (Auto or Raw) and applies its fingerstick calibration exactly like the phone.")
+                .font(ThemeFont.ui(10))
+        }
+    }
+
+    private func sensorLabel(_ s: MirrorSensor) -> String {
+        var label = "\(s.displayName) · \(s.family)"
+        if s.isCurrent { label += " · current" }
+        if s.finished { label += " · ended" }
+        return label
+    }
+
+    private func viewModeName(_ mode: Int) -> String {
+        ["Auto", "Raw", "Auto + Raw", "Raw + Auto"][max(0, min(3, mode))]
+    }
+
+    private func calibrationSummary(_ sensor: MirrorSensor) -> String {
+        guard let p = mirror.profile(for: sensor) else { return "None" }
+        var lanes: [String] = []
+        if p.autoEnabled { lanes.append("auto") }
+        if p.rawEnabled { lanes.append("raw") }
+        let points = p.points.filter(\.isEnabled).count
+        return lanes.isEmpty ? "Off (\(points) points)" : "\(lanes.joined(separator: " + ")) · \(points) points · \(p.autoAlgorithm.replacingOccurrences(of: "_", with: " "))"
+    }
+
+    // MARK: Network
+
+    private var networkSection: some View {
+        Section {
+            DisclosureGroup("Hybrid network", isExpanded: $showNetwork) {
+                LabeledContent("Rendezvous") {
+                    TextField(defaultRendezvous, text: $mirror.settings.rendezvousHost)
+                        .labelsHidden().font(ThemeFont.mono(11))
+                }
+                LabeledContent("Rendezvous port") {
+                    TextField("6789", value: $mirror.settings.rendezvousPort, format: .number.grouping(.never))
+                        .labelsHidden().font(ThemeFont.mono(11)).frame(width: 80)
+                }
+                Toggle("Verify rendezvous certificate", isOn: $mirror.settings.verifyRendezvousCertificate)
+                Toggle("Local network discovery", isOn: $mirror.settings.useLocalDiscovery)
+                LabeledContent("STUN") {
+                    TextField("stun.l.google.com", text: $mirror.settings.stunHost)
+                        .labelsHidden().font(ThemeFont.mono(11))
+                }
+                LabeledContent("TURN host") {
+                    TextField("optional", text: turnBinding(\.host))
+                        .labelsHidden().font(ThemeFont.mono(11))
+                }
+                LabeledContent("TURN user") {
+                    TextField("", text: turnBinding(\.username)).labelsHidden().font(ThemeFont.mono(11))
+                }
+                LabeledContent("TURN password") {
+                    SecureField("", text: turnBinding(\.password)).labelsHidden().font(ThemeFont.mono(11))
+                }
+                Toggle("Use TURN server for STUN", isOn: $mirror.settings.useTurnForStun)
+                    .disabled(mirror.settings.turn == nil)
+            }
+        } footer: {
+            Text("Use the same rendezvous server as the phone (JugglucoNG → Mirror → TURN Server). Empty uses JugglucoNG's default for this pairing. TURN is only needed when neither side can be reached directly.")
+                .font(ThemeFont.ui(10))
+        }
+    }
+
+    private var defaultRendezvous: String {
+        if let label = mirror.pairings.first(where: { $0.kind == .hybrid })?.iceLabel {
+            return MirrorPairing.defaultRendezvousHost(for: label)
+        }
+        return "JugglucoNG default"
+    }
+
+    private func turnBinding(_ keyPath: WritableKeyPath<TurnServerConfig, String>) -> Binding<String> {
+        Binding(
+            get: { mirror.settings.turn?[keyPath: keyPath] ?? "" },
+            set: { value in
+                var turn = mirror.settings.turn ?? TurnServerConfig(host: "", username: "", password: "")
+                turn[keyPath: keyPath] = value
+                mirror.settings.turn = turn.host.trimmingCharacters(in: .whitespaces).isEmpty ? nil : turn
+            })
+    }
+}
+
+// MARK: - Compact sensor / lane menu for the popover footer
+
+struct MirrorSensorMenu: View {
+    @State private var mirror = MirrorController.shared
+
+    var body: some View {
+        if !mirror.sensors.isEmpty {
+            Menu {
+                Section("Sensor") {
+                    ForEach(mirror.sensors.reversed()) { sensor in
+                        Button {
+                            mirror.selectedSensorName = sensor.name
+                        } label: {
+                            if sensor.name == mirror.selectedSensor?.name {
+                                Label("\(sensor.displayName) · \(sensor.family)", systemImage: "checkmark")
+                            } else {
+                                Text("\(sensor.displayName) · \(sensor.family)\(sensor.finished ? " · ended" : "")")
+                            }
+                        }
+                    }
+                }
+                Section("Value") {
+                    ForEach(MirrorLane.allCases) { lane in
+                        Button {
+                            mirror.lane = lane
+                        } label: {
+                            if lane == mirror.lane { Label(lane.title, systemImage: "checkmark") } else { Text(lane.title) }
+                        }
+                    }
+                }
+            } label: {
+                Label(mirror.selectedSensor?.displayName ?? "Sensor", systemImage: "sensor.tag.radiowaves.forward")
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .controlSize(.mini)
+            .help("JugglucoNG sensor and value lane")
+        }
+    }
+}

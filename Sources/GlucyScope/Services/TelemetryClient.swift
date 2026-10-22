@@ -5,6 +5,7 @@ import Foundation
 public enum ActiveSource: String, Sendable {
     case primary
     case fallback
+    case mirror      // JugglucoNG mirror / Clone
     case cache
     case none
 }

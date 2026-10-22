@@ -15,6 +15,7 @@ struct SettingsWindowView: View {
     var body: some View {
         @Bindable var s = store
         Form {
+            MirrorSettingsSections()
             connectionSection(store: $s)
             thresholdsSection(store: $s)
             displaySection(store: $s)
@@ -23,7 +24,7 @@ struct SettingsWindowView: View {
             quitSection()
         }
         .formStyle(.grouped)
-        .frame(width: 600, height: 680)
+        .frame(width: 620, height: 760)
         .navigationTitle("GlucyScope Settings")
         .onAppear {
             NSApp.setActivationPolicy(.accessory)
@@ -73,7 +74,7 @@ struct SettingsWindowView: View {
                 }
             }
         } header: {
-            Label("Connection & Failover", systemImage: "wifi")
+            Label("HTTP source (Juggluco web / Nightscout)", systemImage: "wifi")
         } footer: {
             Text("Source: \(store.wrappedValue.activeSource.rawValue) · LAN → 3s timeout · Cloud → 10s")
                 .font(ThemeFont.mono(10))

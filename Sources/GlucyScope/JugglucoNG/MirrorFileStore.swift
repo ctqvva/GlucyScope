@@ -10,7 +10,7 @@ import Foundation
 // polls.dat (g == 0) or rawpolls.dat (raw == 0) never overwrites a reading the
 // receiver already holds.
 
-final class MirrorFileStore {
+final class MirrorFileStore: @unchecked Sendable {
     let root: URL
     private var handles: [Int16: Int32] = [:]
     private var nextHandle: Int16 = 3
