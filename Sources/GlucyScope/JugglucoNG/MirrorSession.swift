@@ -66,6 +66,7 @@ struct MirrorSessionConfig: Sendable {
 // MARK: - MirrorSession (receiver side of getcommand.cpp)
 
 actor MirrorSession {
+    private(set) var completedHandshake = false
     private let transport: MirrorTransport
     private let config: MirrorSessionConfig
     private let store: MirrorFileStore
@@ -90,6 +91,7 @@ actor MirrorSession {
     /// Runs until the connection ends; throws the reason.
     func run() async throws {
         try await handshake()
+        completedHandshake = true
         await emit(.handshakeCompleted)
         if cipher != nil {
             while true { try await receiveEncryptedFrame() }
@@ -112,8 +114,8 @@ actor MirrorSession {
             if config.requestFullResend { answer[answer.count - 1] = 0 }
             try await transport.write(answer)
         case .dialer:
-            ownMagic = MirrorWire.makeSendMagic(newConnection: false)
-            try await transport.write(label)
+            ownMagic = MirrorWire.makeSendMagic(newConnection: config.requestFullResend)
+            if !config.label.isEmpty { try await transport.write(label) }
             try await transport.write(ownMagic)
             let answer = try await readExactly(MirrorWire.receiveMagic.count)
             guard Array(answer.prefix(answer.count - 4)) == Array(MirrorWire.receiveMagic.prefix(answer.count - 4)) else {
