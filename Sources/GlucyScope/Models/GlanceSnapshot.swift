@@ -146,14 +146,27 @@ public enum GlanceTone: String, Sendable {
     case high
 }
 
-// MARK: - Store (app writes, widget reads; same unsandboxed folder)
+// MARK: - Store (app writes, widget reads)
+//
+// The app is unsandboxed; the widget extension must be sandboxed (WidgetKit
+// refuses unsandboxed extensions). Inside the sandbox, FileManager resolves
+// Application Support to the extension's private container, so the path is
+// built from the real home directory instead. The appex is entitled to read
+// exactly this folder (home-relative-path.read-only exception).
 
 public enum GlanceSnapshotStore {
     public static let fileName = "widget_state.json"
 
     public static func directory() -> URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-            .appendingPathComponent("GlucyScope", isDirectory: true)
+        realHomeDirectory()
+            .appendingPathComponent("Library/Application Support/GlucyScope", isDirectory: true)
+    }
+
+    private static func realHomeDirectory() -> URL {
+        if let pw = getpwuid(getuid()), let dir = pw.pointee.pw_dir {
+            return URL(fileURLWithPath: String(cString: dir), isDirectory: true)
+        }
+        return FileManager.default.homeDirectoryForCurrentUser
     }
 
     public static func write(_ snapshot: GlanceSnapshot) {
