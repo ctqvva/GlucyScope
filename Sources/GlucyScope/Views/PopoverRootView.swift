@@ -39,6 +39,7 @@ struct PopoverRootView: View {
                 .font(ThemeFont.mono(10))
                 .foregroundStyle(palette.textLabel)
             if store.isLoading { ProgressView().scaleEffect(0.5).frame(width: 12, height: 12) }
+            MirrorSensorMenu()
             Button {
                 AuxiliaryWindowController.shared.showWorkbench()
             } label: {
@@ -78,6 +79,7 @@ struct PopoverRootView: View {
             switch store.activeSource {
             case .primary: return .green
             case .fallback: return .orange
+            case .mirror: return MirrorController.shared.isProvidingData ? .green : .orange
             case .cache: return .gray
             case .none: return .red
             }
@@ -91,10 +93,12 @@ struct PopoverRootView: View {
             switch store.activeSource {
             case .primary: return "Primary"
             case .fallback: return "Fallback"
+            case .mirror: return "JugglucoNG"
             case .cache: return "Cache"
             case .none: return "Offline"
             }
         }()
+        if store.activeSource == .mirror { return MirrorController.shared.summary }
         if let date = store.lastFetchDate {
             let f = DateFormatter()
             f.dateFormat = "HH:mm:ss"

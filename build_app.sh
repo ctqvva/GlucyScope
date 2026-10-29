@@ -17,31 +17,41 @@ if [ "${1:-}" = "--install" ]; then INSTALL=1; fi
 # identities, so an untrusted (self-rooted) development certificate — the
 # normal state for a locally created dev cert — shows up as "0 identities"
 # even though codesign can use it. Detection therefore tries candidates.
+# Signing probe with a watchdog: an identity whose private key is not yet
+# allowed for codesign makes `codesign` wait on a keychain dialog forever.
+probe_sign() {
+    local identity="$1" file="$2"
+    codesign -f -s "$identity" "$file" >/dev/null 2>&1 &
+    local pid=$!
+    for _ in $(seq 1 50); do
+        if ! kill -0 "$pid" 2>/dev/null; then wait "$pid"; return $?; fi
+        sleep 0.2
+    done
+    kill "$pid" 2>/dev/null
+    return 1
+}
+
+IDENTITY_CACHE=".signing-identity"
 detect_identity() {
     if [ -n "${CODESIGN_IDENTITY:-}" ]; then echo "$CODESIGN_IDENTITY"; return; fi
     local probe; probe="$(mktemp -t glucyscope_id).txt"
     echo probe > "$probe"
     local cand
+    # 0) The identity that worked last time.
+    if [ -f "$IDENTITY_CACHE" ]; then
+        cand="$(cat "$IDENTITY_CACHE")"
+        if [ -n "$cand" ] && probe_sign "$cand" "$probe"; then rm -f "$probe"; echo "$cand"; return; fi
+    fi
     # 1) Valid identities, by SHA-1 (names can be ambiguous: renewing a dev
     #    cert leaves two identities with the identical common name).
     #    "0 valid" usually means the Apple WWDR G3 intermediate is missing:
     #    https://www.apple.com/certificateauthority/AppleWWDRCAG3.cer
     while IFS= read -r cand; do
         [ -z "$cand" ] && continue
-        if codesign -f -s "$cand" "$probe" >/dev/null 2>&1; then
-            rm -f "$probe"; echo "$cand"; return
+        if probe_sign "$cand" "$probe"; then
+            rm -f "$probe"; echo "$cand" > "$IDENTITY_CACHE"; echo "$cand"; return
         fi
     done < <(security find-identity -v -p codesigning 2>/dev/null | grep -oE '[0-9A-F]{40}')
-    # 2) Untrusted "Apple Development" certs (CN, and CN without team suffix).
-    while IFS= read -r cand; do
-        [ -z "$cand" ] && continue
-        for variant in "$cand" "${cand% (*}"; do
-            if codesign -f -s "$variant" "$probe" >/dev/null 2>&1; then
-                rm -f "$probe"; echo "$variant"; return
-            fi
-        done
-    done < <(security find-certificate -a -c "Apple Development" -Z 2>/dev/null \
-             | grep -o '"alis"<blob>="[^"]*"' | sed 's/.*="//; s/"$//')
     rm -f "$probe"
     echo "-"
 }
@@ -88,6 +98,9 @@ cat > "$BUNDLE/Contents/Info.plist" <<PLIST
         <key>NSAllowsArbitraryLoads</key><true/>
     </dict>
     <key>NSUserNotificationAlertStyle</key><string>alert</string>
+    <key>NSLocalNetworkUsageDescription</key><string>GlucyScope finds and connects to JugglucoNG on your local network to receive glucose readings.</string>
+    <key>NSBonjourServices</key>
+    <array><string>_jugglucong._tcp</string></array>
     <key>CFBundleURLTypes</key>
     <array>
         <dict>

@@ -11,6 +11,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         GlucoseStore.shared.startPolling()
+        MirrorController.shared.start()
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
@@ -19,6 +20,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             case "glance": GlancePanelController.shared.toggle()
             case "workbench": AuxiliaryWindowController.shared.showWorkbench()
             case "settings": AuxiliaryWindowController.shared.showSettings()
+            case "pair":
+                MirrorController.shared.pairNewPhone()
+                AuxiliaryWindowController.shared.showSettings()
             case "quit": NSApplication.shared.terminate(nil)
             default: break
             }

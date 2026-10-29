@@ -72,3 +72,4 @@ ModuleCache.noindex/
 *.xcresult/
 coverage/
 .profdata/
+.signing-identity

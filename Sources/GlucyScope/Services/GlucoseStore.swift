@@ -112,6 +112,8 @@ public final class GlucoseStore {
 
     public func refreshNow() async {
         if isLoading { return }
+        // A live JugglucoNG mirror is authoritative; HTTP is the fallback.
+        if MirrorController.shared.isProvidingData { return }
         isLoading = true
         defer { isLoading = false }
 
@@ -202,6 +204,31 @@ public final class GlucoseStore {
         // Re-prune on retention change.
         entries = storage.prune(entries, retentionDays: config.sanitizedRetentionDays)
         storage.saveEntries(entries, retentionDays: config.sanitizedRetentionDays)
+    }
+
+    // MARK: JugglucoNG mirror
+
+    /// Replaces everything from the series' first reading on with the series
+    /// (the mirror holds the sensor's full 1-minute history and is
+    /// authoritative); older cached readings are kept.
+    public func applyMirrorSeries(_ series: [GlucoseEntry]) {
+        guard let first = series.first else { return }
+        let previousLatest = entries.last?.date
+        let older = entries.filter { $0.date < first.date - 30_000 }
+        entries = storage.prune(older + series, retentionDays: config.sanitizedRetentionDays)
+        _ = storage.saveEntries(entries, retentionDays: config.sanitizedRetentionDays)
+        activeSource = .mirror
+        lastFetchDate = Date()
+        lastError = nil
+        publishGlanceSnapshot()
+        if entries.last?.date != previousLatest {
+            AlertEngine.shared.evaluate(
+                latest: entries.last,
+                metrics: latestMetrics,
+                minutesStale: minutesSinceLastReading,
+                config: config
+            )
+        }
     }
 
     // MARK: Widgets

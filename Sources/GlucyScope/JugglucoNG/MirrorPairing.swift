@@ -80,7 +80,7 @@ struct MirrorPairing: Codable, Hashable, Identifiable, Sendable {
     /// A fresh Hybrid receiver pairing (JugglucoNG makeICEBackupReceiver).
     static func newHybrid(macName: String) -> MirrorPairing {
         var pairing = MirrorPairing(kind: .hybrid, name: "JugglucoNG phone",
-                                    label: String(("GlucyScope " + macName).prefix(16)),
+                                    label: asciiLabel("GlucyScope " + macName),
                                     password: randomToken(16))
         pairing.iceLabel = randomToken(32)
         pairing.side = true
@@ -127,6 +127,12 @@ struct MirrorPairing: Codable, Hashable, Identifiable, Sendable {
         let crc = CRC32.checksum(iceLabel.utf8)
         // C: int hash = crc32 % n with an int destination — crc32 is uLong.
         return defaultRendezvousHosts[Int(crc % UInt32(defaultRendezvousHosts.count))]
+    }
+
+    /// JugglucoNG keeps 16 label *bytes*; stay ASCII so nothing is cut mid-character.
+    static func asciiLabel(_ text: String) -> String {
+        let ascii = text.unicodeScalars.filter { $0.isASCII && $0.value >= 32 && $0 != "\"" && $0 != "\\" }
+        return String(String.UnicodeScalarView(ascii).prefix(16))
     }
 
     static func randomToken(_ length: Int) -> String {
