@@ -117,7 +117,9 @@ final class IceAgent {
     @discardableResult
     func setRemoteDescription(_ sdp: String) -> Bool {
         var ufrag = "", pwd = ""
-        for raw in sdp.split(whereSeparator: { $0 == "\n" || $0 == "\r" }) {
+        // CRLF is a single Swift Character, so comparing against CR and LF
+        // separately rejects libjuice's wire description.
+        for raw in sdp.split(whereSeparator: \.isNewline) {
             let line = String(raw)
             if line.hasPrefix("a=ice-ufrag:") { ufrag = String(line.dropFirst(12)).trimmingCharacters(in: .whitespaces) }
             else if line.hasPrefix("a=ice-pwd:") { pwd = String(line.dropFirst(10)).trimmingCharacters(in: .whitespaces) }

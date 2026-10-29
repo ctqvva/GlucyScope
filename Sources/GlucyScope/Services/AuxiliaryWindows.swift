@@ -49,10 +49,13 @@ final class AuxiliaryWindowController {
         let view = SettingsWindowView()
             .environment(GlucoseStore.shared)
         let hosting = NSHostingView(rootView: view)
+        // The window owns its size. A fixed SwiftUI root (or its intrinsic
+        // content width) can otherwise overflow a restored, narrower window.
+        hosting.sizingOptions = []
         let w = makeWindow(
             title: "GlucyScope Settings",
             content: hosting,
-            size: NSSize(width: 600, height: 680),
+            size: NSSize(width: 620, height: 760),
             minSize: NSSize(width: 560, height: 560)
         )
         settingsWindow = w

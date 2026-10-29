@@ -24,7 +24,8 @@ struct SettingsWindowView: View {
             quitSection()
         }
         .formStyle(.grouped)
-        .frame(width: 620, height: 760)
+        .frame(minWidth: 560, idealWidth: 620, maxWidth: .infinity,
+               minHeight: 560, idealHeight: 760, maxHeight: .infinity)
         .navigationTitle("GlucyScope Settings")
         .onAppear {
             NSApp.setActivationPolicy(.accessory)
@@ -40,7 +41,7 @@ struct SettingsWindowView: View {
                 TextField("http://192.168.1.142:17580/sgv.json", text: store.config.primaryEndpoint)
                     .font(ThemeFont.mono(11))
                     .labelsHidden()
-                    .frame(maxWidth: .infinity)
+                    .frame(maxWidth: 300)
             }
             .help("Juggluco LAN URL, e.g. http://192.168.1.142:17580/sgv.json")
             Picker("Primary mode", selection: store.config.primaryMode) {
@@ -55,7 +56,7 @@ struct SettingsWindowView: View {
                     TextField("https://…/api/v1/entries/sgv.json", text: store.config.fallbackEndpoint)
                         .font(ThemeFont.mono(11))
                         .labelsHidden()
-                        .frame(maxWidth: .infinity)
+                        .frame(maxWidth: 300)
                 }
                 .help("Remote Nightscout URL or Tailscale IP (10s timeout)")
                 Picker("Fallback mode", selection: store.config.fallbackMode) {
@@ -67,7 +68,7 @@ struct SettingsWindowView: View {
             }
             HStack {
                 Button(isTesting ? "Testing…" : "Test Connection") { testConnection() }
-                    .adaptiveGlassButton()
+                    .buttonStyle(.bordered)
                     .disabled(isTesting)
                 if let t = testResult {
                     Text(t).font(ThemeFont.mono(11)).foregroundStyle(.secondary)
@@ -196,11 +197,11 @@ struct SettingsWindowView: View {
     private func dataSection() -> some View {
         Section {
             HStack {
-                Button("Import JSON…") { importJSON() }.adaptiveGlassButton()
-                Button("Export JSON") { exportJSON() }.adaptiveGlassButton()
+                Button("Import JSON…") { importJSON() }.buttonStyle(.bordered)
+                Button("Export JSON") { exportJSON() }.buttonStyle(.bordered)
                 Button("Backfill 32d") {
                     Task { await store.fetchFullHistory() }
-                }.adaptiveGlassButton()
+                }.buttonStyle(.bordered)
             }
             if let r = importResult {
                 Text(r).font(ThemeFont.mono(11)).foregroundStyle(.secondary)
@@ -251,7 +252,7 @@ struct SettingsWindowView: View {
                       systemImage: "rectangle.on.rectangle")
                     .frame(maxWidth: .infinity, alignment: .center)
             }
-            .adaptiveGlassButton()
+            .buttonStyle(.bordered)
             .controlSize(.large)
             Button {
                 NSApplication.shared.terminate(nil)
@@ -259,7 +260,7 @@ struct SettingsWindowView: View {
                 Label("Quit GlucyScope", systemImage: "power")
                     .frame(maxWidth: .infinity, alignment: .center)
             }
-            .adaptiveGlassButton()
+            .buttonStyle(.bordered)
             .controlSize(.large)
         } header: {
             Label("Application", systemImage: "app")

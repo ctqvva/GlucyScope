@@ -55,7 +55,9 @@ final class HybridInteropTests: XCTestCase {
                 lines.append(line)
                 queue.async {
                     if line.hasPrefix("LOCAL ") {
-                        let offer = String(line.dropFirst(6)).replacingOccurrences(of: "|", with: "\n")
+                        // Restore libjuice's CRLF wire format. LF-only test
+                        // signaling previously hid a production parser failure.
+                        let offer = String(line.dropFirst(6)).replacingOccurrences(of: "|", with: "\r\n")
                         XCTAssertTrue(agent.setRemoteDescription(offer))
                         send("REMOTE " + agent.localDescription())
                         agent.gather()
