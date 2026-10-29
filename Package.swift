@@ -16,6 +16,11 @@ let package = Package(
             swiftSettings: [
                 .enableUpcomingFeature("BareSlashRegexLiterals")
             ]
+        ),
+        .testTarget(
+            name: "GlucyScopeTests",
+            dependencies: ["GlucyScope"],
+            path: "Tests/GlucyScopeTests"
         )
     ]
 )
