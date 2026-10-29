@@ -5,6 +5,7 @@ import AppKit
 
 @main
 struct GlucyScopeApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var store = GlucoseStore.shared
 
     var body: some Scene {
@@ -25,26 +26,5 @@ struct GlucyScopeApp: App {
                 .environment(store)
         }
         .menuBarExtraStyle(.window)
-
-        Window("GlucyScope Workbench", id: "workbench") {
-            WorkbenchWindowView()
-                .environment(store)
-                .onAppear {
-                    NSApp.setActivationPolicy(.accessory)
-                    NSApp.activate(ignoringOtherApps: true)
-                    Task { await store.fetchFullHistory() }
-                }
-        }
-        .defaultSize(width: 1320, height: 720)
-
-        Window("GlucyScope Settings", id: "settings") {
-            SettingsWindowView()
-                .environment(store)
-                .onAppear {
-                    NSApp.setActivationPolicy(.accessory)
-                    NSApp.activate(ignoringOtherApps: true)
-                }
-        }
-        .defaultSize(width: 560, height: 640)
     }
 }

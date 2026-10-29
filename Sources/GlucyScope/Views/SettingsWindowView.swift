@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 
 struct SettingsWindowView: View {
     @Environment(GlucoseStore.self) private var store
+    @Environment(\.dismissWindow) private var dismissWindow
 
     @State private var importResult: String?
     @State private var testResult: String?
@@ -24,6 +25,10 @@ struct SettingsWindowView: View {
         .formStyle(.grouped)
         .frame(width: 600, height: 680)
         .navigationTitle("GlucyScope Settings")
+        .onAppear {
+            NSApp.setActivationPolicy(.accessory)
+            NSApp.activate(ignoringOtherApps: true)
+        }
     }
 
     // MARK: Connection & failover
@@ -239,6 +244,15 @@ struct SettingsWindowView: View {
     private func quitSection() -> some View {
         Section {
             Button {
+                GlancePanelController.shared.toggle()
+            } label: {
+                Label(GlancePanelController.shared.isVisible ? "Hide Glance Panel" : "Show Glance Panel",
+                      systemImage: "rectangle.on.rectangle")
+                    .frame(maxWidth: .infinity, alignment: .center)
+            }
+            .adaptiveGlassButton()
+            .controlSize(.large)
+            Button {
                 NSApplication.shared.terminate(nil)
             } label: {
                 Label("Quit GlucyScope", systemImage: "power")
@@ -248,6 +262,9 @@ struct SettingsWindowView: View {
             .controlSize(.large)
         } header: {
             Label("Application", systemImage: "app")
+        } footer: {
+            Text("The Glance panel floats above other windows and needs no widget permissions. System widgets (Desktop, Notification Center) appear once GlucyScope is signed with an Apple Development certificate.")
+                .font(ThemeFont.ui(10))
         }
     }
 }

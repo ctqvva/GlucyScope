@@ -9,14 +9,41 @@ INSTALL=0
 if [ "${1:-}" = "--install" ]; then INSTALL=1; fi
 
 # Code signing: WidgetKit registration silently ignores ad-hoc signatures.
-# With no identity we fall back to ad-hoc (app runs fine, widgets won't
-# register). Provide one via env or a free "Apple Development" certificate
+# Provide one via env or a free "Apple Development" certificate
 # (Xcode → Settings → Accounts → Apple ID → Manage Certificates → +):
-#   CODESIGN_IDENTITY="Apple Development: you@example.com (TEAMID)" ./build_app.sh --install
-CODESIGN_IDENTITY="${CODESIGN_IDENTITY:-}"
-if [ -z "$CODESIGN_IDENTITY" ]; then
-    CODESIGN_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | grep -m1 -oE '"Apple Development[^"]*"' | tr -d '"' || true)"
-fi
+#   CODESIGN_IDENTITY="Apple Development: you@example.com" ./build_app.sh --install
+#
+# NOTE: `security find-identity -v -p codesigning` only lists TRUSTED
+# identities, so an untrusted (self-rooted) development certificate — the
+# normal state for a locally created dev cert — shows up as "0 identities"
+# even though codesign can use it. Detection therefore tries candidates.
+detect_identity() {
+    if [ -n "${CODESIGN_IDENTITY:-}" ]; then echo "$CODESIGN_IDENTITY"; return; fi
+    local probe; probe="$(mktemp -t glucyscope_id).txt"
+    echo probe > "$probe"
+    local cand
+    # 1) Trusted identities (Developer ID / already-trusted dev certs).
+    while IFS= read -r cand; do
+        [ -z "$cand" ] && continue
+        if codesign -f -s "$cand" "$probe" >/dev/null 2>&1; then
+            rm -f "$probe"; echo "$cand"; return
+        fi
+    done < <(security find-identity -v -p codesigning 2>/dev/null | grep -oE '"[^"]+"' | tr -d '"')
+    # 2) Untrusted "Apple Development" certs (CN, and CN without team suffix).
+    while IFS= read -r cand; do
+        [ -z "$cand" ] && continue
+        for variant in "$cand" "${cand% (*}"; do
+            if codesign -f -s "$variant" "$probe" >/dev/null 2>&1; then
+                rm -f "$probe"; echo "$variant"; return
+            fi
+        done
+    done < <(security find-certificate -a -c "Apple Development" -Z 2>/dev/null \
+             | grep -o '"alis"<blob>="[^"]*"' | sed 's/.*="//; s/"$//')
+    rm -f "$probe"
+    echo "-"
+}
+
+CODESIGN_IDENTITY="$(detect_identity)"
 if [ -z "$CODESIGN_IDENTITY" ]; then
     echo "==> No signing identity — ad-hoc signing (widgets will NOT register)."
     CODESIGN_IDENTITY="-"
@@ -58,6 +85,14 @@ cat > "$BUNDLE/Contents/Info.plist" <<PLIST
         <key>NSAllowsArbitraryLoads</key><true/>
     </dict>
     <key>NSUserNotificationAlertStyle</key><string>alert</string>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key><string>com.glucyscope.app</string>
+            <key>CFBundleURLSchemes</key>
+            <array><string>glucyscope</string></array>
+        </dict>
+    </array>
 </dict>
 </plist>
 PLIST
@@ -80,6 +115,7 @@ swiftc -sdk "$SDK_PATH" -target arm64-apple-macosx14.0 -O \
     Sources/GlucyScope/Models/AppConfiguration.swift \
     Sources/GlucyScope/Models/GlanceSnapshot.swift \
     Sources/GlucyScope/Views/Theme.swift \
+    Sources/GlucyScope/Views/Sparkline.swift \
     Sources/GlucyScopeWidgets/GlucyScopeWidgets.swift \
     -framework SwiftUI -framework WidgetKit -framework AppKit \
     -Xlinker -bundle \

@@ -45,44 +45,25 @@ private extension GlanceSnapshot.Latest {
     }
 }
 
-private struct Sparkline: View {
-    var valuesMgdl: [Double]
-    var useMmol: Bool
-    var color: Color
-
+private struct GlanceStats: View {
+    var entry: GlanceEntry
+    @Environment(\.colorScheme) private var scheme
     var body: some View {
-        GeometryReader { geo in
-            Canvas { ctx, size in
-                guard valuesMgdl.count >= 2, size.width > 4, size.height > 4 else { return }
-                let vals = useMmol ? valuesMgdl.map { $0 / 18.0 } : valuesMgdl
-                guard let lo = vals.min(), let hi = vals.max() else { return }
-                let span = max(hi - lo, 0.3)
-                func pt(_ i: Int) -> CGPoint {
-                    CGPoint(
-                        x: size.width * CGFloat(i) / CGFloat(vals.count - 1),
-                        y: size.height - CGFloat((vals[i] - lo) / span) * (size.height - 6) - 3
-                    )
+        let palette = Palette.current(scheme)
+        let snap = entry.snapshot
+        HStack(spacing: 14) {
+            if let s = snap.stats {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("TIR").font(.system(size: 9, weight: .medium)).foregroundStyle(palette.textLabel)
+                    Text(String(format: "%.0f%%", s.tirInPercent)).font(.system(size: 14, weight: .semibold)).foregroundStyle(palette.textMain)
                 }
-                var path = Path()
-                path.move(to: pt(0))
-                for i in 1..<vals.count { path.addLine(to: pt(i)) }
-                var fill = path
-                fill.addLine(to: CGPoint(x: size.width, y: size.height))
-                fill.addLine(to: CGPoint(x: 0, y: size.height))
-                fill.closeSubpath()
-                ctx.fill(fill, with: .linearGradient(
-                    Gradient(colors: [color.opacity(0.28), color.opacity(0.03)]),
-                    startPoint: CGPoint(x: 0, y: 0),
-                    endPoint: CGPoint(x: 0, y: size.height)
-                ))
-                ctx.stroke(path, with: .color(color), lineWidth: 2)
-                let end = pt(vals.count - 1)
-                ctx.fill(
-                    Path(ellipseIn: CGRect(x: end.x - 3, y: end.y - 3, width: 6, height: 6)),
-                    with: .color(color)
-                )
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("eA1C").font(.system(size: 9, weight: .medium)).foregroundStyle(palette.textLabel)
+                    Text(String(format: "%.1f%%", s.eA1C)).font(.system(size: 14, weight: .semibold)).foregroundStyle(palette.textMain)
+                }
             }
         }
+        .monospacedDigit()
     }
 }
 
