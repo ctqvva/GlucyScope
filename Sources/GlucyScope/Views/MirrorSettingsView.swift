@@ -159,30 +159,32 @@ struct MirrorSettingsSections: View {
                 Toggle("Local network discovery", isOn: $mirror.settings.useLocalDiscovery)
                 LabeledContent("STUN") {
                     TextField("stun.l.google.com", text: $mirror.settings.stunHost)
-                        .labelsHidden().font(ThemeFont.mono(11))
+                        .labelsHidden().font(ThemeFont.mono(11)).frame(maxWidth: 260)
                 }
                 LabeledContent("TURN host") {
                     TextField("optional", text: turnBinding(\.host))
-                        .labelsHidden().font(ThemeFont.mono(11))
+                        .labelsHidden().font(ThemeFont.mono(11)).frame(maxWidth: 260)
                 }
                 LabeledContent("TURN user") {
-                    TextField("", text: turnBinding(\.username)).labelsHidden().font(ThemeFont.mono(11))
+                    TextField("", text: turnBinding(\.username))
+                        .labelsHidden().font(ThemeFont.mono(11)).frame(maxWidth: 260)
                 }
                 LabeledContent("TURN password") {
-                    SecureField("", text: turnBinding(\.password)).labelsHidden().font(ThemeFont.mono(11))
+                    SecureField("", text: turnBinding(\.password))
+                        .labelsHidden().font(ThemeFont.mono(11)).frame(maxWidth: 260)
                 }
                 Toggle("Use TURN server for STUN", isOn: $mirror.settings.useTurnForStun)
                     .disabled(mirror.settings.turn == nil)
             }
+            .textFieldStyle(.roundedBorder)
         } footer: {
-            Text("Use the same rendezvous server as the phone (JugglucoNG → Mirror → TURN Server). Empty uses JugglucoNG's default for this pairing. TURN is only needed when neither side can be reached directly.")
-                .font(ThemeFont.ui(10))
-                .fixedSize(horizontal: false, vertical: true)
-                .multilineTextAlignment(.leading)
-            Text("Local network discovery must be enabled on both devices (phone: Synchronization → Clone network). Nearby visibility only advertises the pairing; it does not enable LAN signaling. If the phone stays at “Put description”, check its rendezvous connection and enable local discovery for a same-Wi-Fi route.")
-                .font(ThemeFont.ui(10))
-                .fixedSize(horizontal: false, vertical: true)
-                .multilineTextAlignment(.leading)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Use the same rendezvous server as the phone (JugglucoNG → Synchronization → Clone network). Empty uses JugglucoNG's default for this pairing. TURN is only needed when neither side can be reached directly.")
+                Text("Local network discovery must be enabled on both devices (phone: Synchronization → Clone network). Nearby visibility only advertises the pairing; it does not enable LAN signaling. If the phone stays at “Put description”, check its rendezvous connection and enable local discovery for a same-Wi-Fi route.")
+            }
+            .font(ThemeFont.ui(10))
+            .fixedSize(horizontal: false, vertical: true)
+            .multilineTextAlignment(.leading)
         }
     }
 
