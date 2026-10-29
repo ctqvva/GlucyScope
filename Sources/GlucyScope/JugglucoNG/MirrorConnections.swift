@@ -1,0 +1,503 @@
+import Foundation
+import Network
+import OSLog
+
+// MARK: - Connection status shared by Hybrid and Local connections
+
+enum MirrorLinkStatus: Equatable, Sendable {
+    case idle
+    case waitingForPhone          // offer not seen yet (phone offline / not paired yet)
+    case negotiating(viaLAN: Bool)
+    case connected(route: String) // "LAN", "direct", "relay", "TCP"
+    case failed(String)
+
+    var summary: String {
+        switch self {
+        case .idle: return "Off"
+        case .waitingForPhone: return "Waiting for phone"
+        case .negotiating(let lan): return lan ? "Connecting (LAN)" : "Connecting (internet)"
+        case .connected(let route): return "Connected · \(route)"
+        case .failed(let why): return "Retrying · \(why)"
+        }
+    }
+
+    var isConnected: Bool { if case .connected = self { return true }; return false }
+}
+
+protocol MirrorConnection: AnyObject, Sendable {
+    func start()
+    func stop()
+}
+
+// MARK: - Hybrid (ICE) connection — side 1 of a JugglucoNG Hybrid Clone
+
+final class HybridMirrorConnection: MirrorConnection, @unchecked Sendable {
+    private let pairing: MirrorPairing
+    private let settings: HybridNetworkSettings
+    private let store: MirrorFileStore
+    private let queue: DispatchQueue
+    private let log = Logger(subsystem: "com.glucyscope.app", category: "hybrid")
+    private let statusHandler: @Sendable (MirrorLinkStatus) -> Void
+    private let eventHandler: @Sendable (MirrorEvent) async -> Void
+
+    private var generation: Generation?
+    private var generationCounter = 0
+    private var running = false
+    private var retryDelay: TimeInterval = 1
+
+    private final class Generation {
+        let number: Int
+        let token: String
+        let agent: IceAgent
+        var local: LocalIceSignal?
+        var rendezvous: RendezvousClient
+        var remoteSet = false
+        var remoteWasLocal = false
+        var cancelled = false
+        var rendezvousCancelled = false
+        var gatheringDone = false
+        var startDone = false
+        var doneSent = false
+        var link: IceDataLink?
+        var session: Task<Void, Never>?
+        var tasks: [Task<Void, Never>] = []
+
+        init(number: Int, token: String, agent: IceAgent, rendezvous: RendezvousClient) {
+            self.number = number
+            self.token = token
+            self.agent = agent
+            self.rendezvous = rendezvous
+        }
+    }
+
+    init(pairing: MirrorPairing, settings: HybridNetworkSettings, store: MirrorFileStore,
+         status: @escaping @Sendable (MirrorLinkStatus) -> Void,
+         events: @escaping @Sendable (MirrorEvent) async -> Void) {
+        self.pairing = pairing
+        self.settings = settings
+        self.store = store
+        self.queue = DispatchQueue(label: "com.glucyscope.hybrid.\(pairing.id.uuidString.prefix(8))")
+        self.statusHandler = status
+        self.eventHandler = events
+    }
+
+    func start() {
+        queue.async { [self] in
+            guard !running else { return }
+            running = true
+            newGeneration()
+        }
+    }
+
+    func stop() {
+        queue.async { [self] in
+            running = false
+            teardown(notifyPeer: true)
+            statusHandler(.idle)
+        }
+    }
+
+    /// Network path changed: renegotiate unless the current path is LAN-healthy.
+    func networkChanged() {
+        queue.async { [self] in
+            guard running else { return }
+            if let g = generation, g.link != nil, g.agent.state == .connected, g.remoteWasLocal { return }
+            retryDelay = 1
+            newGeneration()
+        }
+    }
+
+    // MARK: Generation lifecycle (ICEConnect::newConnection / initAgent)
+
+    private func newGeneration() {
+        teardown(notifyPeer: false)
+        guard running, let key = pairing.key else {
+            if pairing.key == nil { statusHandler(.failed("pairing has no password")) }
+            return
+        }
+        generationCounter += 1
+        let number = generationCounter
+        let host = settings.rendezvousHost.isEmpty ? MirrorPairing.defaultRendezvousHost(for: pairing.iceLabel) : settings.rendezvousHost
+        let rendezvous = RendezvousClient(host: host, port: settings.rendezvousPort,
+                                          verifyCertificate: settings.verifyRendezvousCertificate,
+                                          label: pairing.iceLabel, side: pairing.side)
+        var servers = IceServers()
+        if settings.useTurnForStun, let turn = settings.turn { servers.stun = (turn.host, turn.port) }
+        else if !settings.stunHost.isEmpty { servers.stun = (settings.stunHost, settings.stunPort) }
+        servers.turn = settings.turn
+        let agent = IceAgent(queue: queue, servers: servers)
+        let token = MirrorWire.randomBytes(16).map { String(format: "%02x", $0) }.joined()
+        let g = Generation(number: number, token: token, agent: agent, rendezvous: rendezvous)
+        generation = g
+        statusHandler(.waitingForPhone)
+        log.info("Hybrid generation \(number) rendezvous \(host, privacy: .public)")
+
+        agent.onStateChange = { [weak self, weak g] state in
+            guard let self, let g, self.generation === g else { return }
+            switch state {
+            case .connected: self.iceConnected(g)
+            case .failed: self.restart(g, reason: "ICE failed", reportFailure: true)
+            default: break
+            }
+        }
+        agent.onCandidate = { [weak self, weak g] line in
+            guard let self, let g, self.generation === g else { return }
+            if g.remoteWasLocal { g.local?.publishCandidate(line) } else { self.putCandidate(g, line) }
+        }
+        agent.onGatheringDone = { [weak self, weak g] in
+            guard let self, let g, self.generation === g else { return }
+            g.gatheringDone = true
+            if g.remoteWasLocal { g.local?.publishGatheringDone() } else { self.maybePutDone(g) }
+        }
+
+        if settings.useLocalDiscovery {
+            let local = LocalIceSignal(label: pairing.iceLabel, side: pairing.side, key: key, generation: token, queue: queue)
+            local.onDescription = { [weak self, weak g] sdp in
+                guard let self, let g else { return false }
+                return self.applyRemote(g, sdp, fromLAN: true)
+            }
+            local.onCandidate = { [weak g] line in
+                guard let g, g.remoteWasLocal else { return }
+                g.agent.addRemoteCandidate(line)
+            }
+            local.onGatheringDone = { [weak g] in
+                guard let g, g.remoteWasLocal else { return }
+                g.agent.setRemoteGatheringDone()
+            }
+            local.onPeerGenerationChanged = { [weak self, weak g] in
+                guard let self, let g else { return }
+                self.restart(g, reason: "phone renegotiated", reportFailure: false, immediate: true)
+            }
+            if local.start() { g.local = local }
+        }
+
+        // Offer from the rendezvous server (side 1 waits: waitonDescription).
+        g.tasks.append(Task { [weak self, weak g] in
+            while let self, let g, self.isActive(g), !g.remoteSet, !g.rendezvousCancelled {
+                if let sdp = await g.rendezvous.getDescription() {
+                    let applied = await self.onQueue { self.applyRemote(g, sdp, fromLAN: false) }
+                    if applied { break }
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                } else {
+                    try? await Task.sleep(nanoseconds: 5_000_000_000)
+                }
+            }
+        })
+
+        // Peer generation watch (side 1: watchPeerGeneration).
+        g.tasks.append(Task { [weak self, weak g] in
+            var observed: String?
+            var delay: UInt64 = 2
+            while let self, let g, self.isActive(g) {
+                switch await g.rendezvous.watchGeneration(local: g.token, observedPeer: observed) {
+                case .unsupported:
+                    return
+                case .error:
+                    try? await Task.sleep(nanoseconds: delay * 1_000_000_000)
+                    delay = min(delay * 2, 30)
+                case .token(let peer):
+                    delay = 2
+                    let lanPeer = await self.onQueue { g.local?.peerGeneration ?? "" }
+                    if observed == nil || peer == lanPeer {
+                        observed = peer
+                    } else if peer != observed {
+                        await self.onQueue { self.restart(g, reason: "phone renegotiated", reportFailure: false, immediate: true) }
+                        return
+                    }
+                }
+            }
+        })
+    }
+
+    /// applyRemoteDescription + putDescription + candidate reader + gathering.
+    private func applyRemote(_ g: Generation, _ sdp: String, fromLAN: Bool) -> Bool {
+        guard isActive(g), !g.remoteSet, g.agent.setRemoteDescription(sdp) else { return false }
+        g.remoteSet = true
+        g.remoteWasLocal = fromLAN
+        g.local?.setAcceptedRemoteDescription(sdp)
+        if fromLAN { g.rendezvousCancelled = true }
+        statusHandler(.negotiating(viaLAN: fromLAN))
+
+        let answer = g.agent.localDescription()
+        if fromLAN {
+            g.local?.publishDescription(answer)
+        } else {
+            g.tasks.append(Task { [weak self, weak g] in
+                while let self, let g, self.isActive(g), !g.remoteWasLocal {
+                    let status = await g.rendezvous.putDescription(answer)
+                    if status == 200 { break }
+                    if status == 400 {
+                        await self.onQueue { self.restart(g, reason: "rendezvous rejected answer", reportFailure: false) }
+                        return
+                    }
+                    try? await Task.sleep(nanoseconds: 5_000_000_000)
+                }
+            })
+            g.tasks.append(Task { [weak self, weak g] in
+                var errors = 0
+                while let self, let g, self.isActive(g), !g.rendezvousCancelled {
+                    switch await g.rendezvous.getCandidate() {
+                    case .candidate(let line):
+                        errors = 0
+                        await self.onQueue { if self.isActive(g) { g.agent.addRemoteCandidate(line) } }
+                    case .empty:
+                        if await self.onQueue({ g.link != nil }) {
+                            await self.onQueue { g.agent.setRemoteGatheringDone() }
+                            return
+                        }
+                        try? await Task.sleep(nanoseconds: 2_000_000_000)
+                    case .error(let code):
+                        errors += 1
+                        if errors >= 5 {
+                            let connected = await self.onQueue { g.link != nil }
+                            if !connected { await self.onQueue { self.restart(g, reason: "rendezvous unavailable", reportFailure: false) } }
+                            return
+                        }
+                        try? await Task.sleep(nanoseconds: (code == 400 ? 2 : 10) * 1_000_000_000)
+                    }
+                }
+            })
+        }
+        g.agent.gather()
+        // A negotiation that never connects is replaced.
+        queue.asyncAfter(deadline: .now() + 90) { [weak self, weak g] in
+            guard let self, let g, self.generation === g, g.link == nil else { return }
+            self.restart(g, reason: "connection timed out", reportFailure: true)
+        }
+        return true
+    }
+
+    private func putCandidate(_ g: Generation, _ line: String) {
+        g.tasks.append(Task { [weak self, weak g] in
+            for _ in 0..<20 {
+                guard let self, let g, self.isActive(g), !g.remoteWasLocal else { return }
+                let status = await g.rendezvous.putCandidate(line)
+                if status == 200 { return }
+                if status == 400 {
+                    await self.onQueue { self.restart(g, reason: "candidate rejected", reportFailure: false) }
+                    return
+                }
+                try? await Task.sleep(nanoseconds: 20_000_000_000)
+            }
+        })
+    }
+
+    /// on_gathering_done1: /done is published once START completed.
+    private func maybePutDone(_ g: Generation) {
+        guard g.gatheringDone, g.startDone, !g.doneSent, !g.remoteWasLocal else { return }
+        g.doneSent = true
+        let sdp = g.agent.localDescription()
+        g.tasks.append(Task { [weak self, weak g] in
+            while let self, let g, self.isActive(g) {
+                let status = await g.rendezvous.putDone(sdp)
+                if status == 200 || status == 400 { return }
+                try? await Task.sleep(nanoseconds: 10_000_000_000)
+            }
+        })
+    }
+
+    // MARK: Connected (on_state_changed1 CONNECTED → START → receiver)
+
+    private func iceConnected(_ g: Generation) {
+        guard g.link == nil else { return }
+        g.local?.markConnected()
+        let agent = g.agent
+        let link = IceDataLink(queue: queue, side: pairing.side) { [weak agent] bytes in agent?.send(bytes) ?? false }
+        agent.onData = { [weak link] data in link?.handle(data) }
+        link.onPeerEnded = { [weak self, weak g] in
+            guard let self, let g else { return }
+            self.restart(g, reason: "phone closed the connection", reportFailure: false)
+        }
+        g.link = link
+        let route = g.remoteWasLocal ? "LAN" : (agent.route == .relay ? "relay" : "direct")
+        link.start { [weak self, weak g] result in
+            guard let self, let g, self.isActive(g) else { return }
+            guard case .success = result else { return }
+            g.startDone = true
+            self.maybePutDone(g)
+            self.retryDelay = 1
+            self.statusHandler(.connected(route: route))
+            self.runSession(g, link)
+        }
+    }
+
+    private func runSession(_ g: Generation, _ link: IceDataLink) {
+        guard let key = pairing.key else { return }
+        let transport = IceMirrorTransport(link: link) {}
+        let config = MirrorSessionConfig(label: pairing.label, key: key, role: .acceptor,
+                                         requestFullResend: !pairing.hasSynced)
+        let session = MirrorSession(transport: transport, config: config, store: store, emit: eventHandler)
+        g.session = Task { [weak self, weak g] in
+            do {
+                try await session.run()
+            } catch {
+                guard let self, let g else { return }
+                await self.onQueue {
+                    if case MirrorError.stoppedBySender = error {
+                        self.restart(g, reason: "phone stopped mirroring", reportFailure: false)
+                    } else {
+                        self.restart(g, reason: error.localizedDescription, reportFailure: false)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: Teardown / restart
+
+    private func restart(_ g: Generation, reason: String, reportFailure: Bool, immediate: Bool = false) {
+        guard generation === g, running else { return }
+        log.info("Hybrid restart: \(reason, privacy: .public)")
+        if reportFailure, !g.remoteWasLocal {
+            let rendezvous = g.rendezvous
+            let sdp = g.agent.localDescription()
+            Task { await rendezvous.putFailure(sdp) }
+        }
+        teardown(notifyPeer: true)
+        statusHandler(.failed(reason))
+        let delay = immediate ? 0.2 : retryDelay
+        retryDelay = min(retryDelay * 2, 30)
+        let expected = generationCounter
+        queue.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, self.running, self.generationCounter == expected, self.generation == nil else { return }
+            self.newGeneration()
+        }
+    }
+
+    private func teardown(notifyPeer: Bool) {
+        guard let g = generation else { return }
+        generation = nil
+        g.cancelled = true
+        g.rendezvousCancelled = true
+        g.tasks.forEach { $0.cancel() }
+        g.session?.cancel()
+        g.link?.shutdown(notifyPeer: notifyPeer)
+        g.local?.stop()
+        g.agent.close()
+    }
+
+    private func isActive(_ g: Generation) -> Bool { !g.cancelled && running }
+
+    private func onQueue<T>(_ body: @escaping () -> T) async -> T {
+        await withCheckedContinuation { c in queue.async { c.resume(returning: body()) } }
+    }
+}
+
+// MARK: - Local (TCP) connection — active receiver of a passive Local Clone sender
+
+final class LocalMirrorConnection: MirrorConnection, @unchecked Sendable {
+    private let pairing: MirrorPairing
+    private let store: MirrorFileStore
+    private let statusHandler: @Sendable (MirrorLinkStatus) -> Void
+    private let eventHandler: @Sendable (MirrorEvent) async -> Void
+    private var task: Task<Void, Never>?
+
+    init(pairing: MirrorPairing, store: MirrorFileStore,
+         status: @escaping @Sendable (MirrorLinkStatus) -> Void,
+         events: @escaping @Sendable (MirrorEvent) async -> Void) {
+        self.pairing = pairing
+        self.store = store
+        self.statusHandler = status
+        self.eventHandler = events
+    }
+
+    func start() {
+        guard task == nil else { return }
+        let pairing = self.pairing, store = self.store, status = statusHandler, events = eventHandler
+        task = Task.detached {
+            var delay: UInt64 = 2
+            var synced = pairing.hasSynced
+            while !Task.isCancelled {
+                for host in pairing.hosts {
+                    status(.negotiating(viaLAN: true))
+                    guard let transport = await TCPMirrorTransport.connect(host: host, port: pairing.port) else { continue }
+                    status(.connected(route: "TCP"))
+                    delay = 2
+                    let session = MirrorSession(
+                        transport: transport,
+                        config: MirrorSessionConfig(label: pairing.label, key: pairing.key, role: .dialer, requestFullResend: !synced),
+                        store: store, emit: events)
+                    do { try await session.run() } catch {
+                        status(.failed(error.localizedDescription))
+                    }
+                    synced = true
+                    await transport.close()
+                    break
+                }
+                if Task.isCancelled { break }
+                status(.failed("phone not reachable"))
+                try? await Task.sleep(nanoseconds: delay * 1_000_000_000)
+                delay = min(delay * 2, 60)
+            }
+        }
+    }
+
+    func stop() {
+        task?.cancel()
+        task = nil
+        statusHandler(.idle)
+    }
+}
+
+// MARK: - TCP transport (NWConnection)
+
+final class TCPMirrorTransport: MirrorTransport, @unchecked Sendable {
+    private let connection: NWConnection
+
+    private init(connection: NWConnection) { self.connection = connection }
+
+    static func connect(host: String, port: UInt16, timeout: TimeInterval = 8) async -> TCPMirrorTransport? {
+        guard let nwPort = NWEndpoint.Port(rawValue: port) else { return nil }
+        let tcp = NWProtocolTCP.Options()
+        tcp.enableKeepalive = true
+        tcp.keepaliveIdle = 50
+        tcp.keepaliveInterval = 45
+        let connection = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: NWParameters(tls: nil, tcp: tcp))
+        let queue = DispatchQueue(label: "com.glucyscope.tcpmirror")
+        let ready: Bool = await withCheckedContinuation { c in
+            let once = OnceFlag()
+            connection.stateUpdateHandler = { state in
+                switch state {
+                case .ready: if once.take() { c.resume(returning: true) }
+                case .failed, .cancelled, .waiting: if once.take() { c.resume(returning: false) }
+                default: break
+                }
+            }
+            connection.start(queue: queue)
+            queue.asyncAfter(deadline: .now() + timeout) { if once.take() { c.resume(returning: false) } }
+        }
+        guard ready else { connection.cancel(); return nil }
+        return TCPMirrorTransport(connection: connection)
+    }
+
+    func read(max: Int) async throws -> [UInt8] {
+        try await withCheckedThrowingContinuation { c in
+            connection.receive(minimumIncompleteLength: 1, maximumLength: max) { data, _, complete, error in
+                if let data, !data.isEmpty { c.resume(returning: [UInt8](data)) }
+                else if error != nil || complete { c.resume(throwing: MirrorError.closed) }
+                else { c.resume(throwing: MirrorError.closed) }
+            }
+        }
+    }
+
+    func write(_ bytes: [UInt8]) async throws {
+        try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
+            connection.send(content: Data(bytes), completion: .contentProcessed { error in
+                if error != nil { c.resume(throwing: MirrorError.closed) } else { c.resume() }
+            })
+        }
+    }
+
+    func close() async { connection.cancel() }
+}
+
+final class OnceFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var taken = false
+    func take() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        if taken { return false }
+        taken = true
+        return true
+    }
+}
