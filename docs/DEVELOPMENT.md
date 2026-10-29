@@ -44,3 +44,25 @@ or a TURN relay across networks.
 In restricted environments, SwiftPM may need a writable module cache and
 permission to run its manifest sandbox or bind loopback sockets. Keep that
 environment failure distinct from a compiler or regression failure.
+
+## Diagnosing a Local connection after deleting Hybrid
+
+A socket opening is only a transport connection. GlucyScope reports Local
+Clone as connected after the label/magic/nonce handshake succeeds, and keeps
+the actual session error when it fails. The Local tests cover encrypted file
+delivery, first-sync reset, unlabeled pairings, and failed-handshake status.
+
+On the phone, a TCP accept followed by `ICEConnect::r_recvni ... not connected`
+and `testreceivemagic ... != 14` indicates a stale native transport object.
+JugglucoNG's `Backup::deletehost` removes the host record but leaves its
+`connections[index]`; `changehost` allocates TCP only when that pointer is
+null. A reused Hybrid slot can therefore retain ICE behind a Local record.
+The TCP server then casts it as TCP and virtual handshake reads still go
+through ICE. The resulting large socket identifier is another sign of the
+wrong object layout, not a real TCP descriptor.
+
+Restarting the JugglucoNG process with the existing Local pairing should
+rebuild that slot as TCP in `Backup::Backup`. This is a workaround and needs
+phone verification. A permanent Android repair must also cancel/drain old
+ICE workers and handle host-slot compaction; deleting or replacing the raw
+pointer alone can leave detached workers accessing invalid objects.
