@@ -415,8 +415,10 @@ final class LocalMirrorConnection: MirrorConnection, @unchecked Sendable {
             while !Task.isCancelled {
                 var failure = "phone not reachable"
                 for host in pairing.hosts {
+                    guard !Task.isCancelled else { break }
                     status(.negotiating(viaLAN: true))
                     guard let transport = await connect(host, pairing.port) else { continue }
+                    guard !Task.isCancelled else { await transport.close(); break }
                     let session = MirrorSession(
                         transport: transport,
                         config: MirrorSessionConfig(label: pairing.label, key: pairing.key, role: .dialer, requestFullResend: !synced),
@@ -425,12 +427,18 @@ final class LocalMirrorConnection: MirrorConnection, @unchecked Sendable {
                             if case .handshakeCompleted = event { status(.connected(route: "TCP")) }
                             await events(event)
                         })
-                    do { try await session.run() } catch {
+                    do {
+                        try await withTaskCancellationHandler {
+                            try await session.run()
+                        } onCancel: {
+                            Task { await transport.close() }
+                        }
+                    } catch {
                         failure = error.localizedDescription
                     }
                     // A TCP connect alone does not prove the mirror handshake
-                    // succeeded. Failed attempts must keep the
-                    // first-sync reset request on the next connection.
+                    // succeeded. Failed attempts keep the first-sync reset
+                    // request on the next connection.
                     let completed = await session.completedHandshake
                     synced = synced || completed
                     if completed { delay = 2 }

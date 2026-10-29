@@ -2,6 +2,29 @@ import XCTest
 @testable import GlucyScope
 
 final class LocalMirrorTests: XCTestCase {
+    func testStopClosesSocketWaitingForHandshake() async throws {
+        let (phone, mac) = PipeEnd.pair()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var pairing = MirrorPairing(kind: .local, name: "test", label: "Local Clone", password: "")
+        pairing.hosts = ["test"]
+        let connection = LocalMirrorConnection(pairing: pairing, store: MirrorFileStore(root: root),
+            status: { _ in }, events: { _ in }, connect: { _, _ in mac })
+        connection.start()
+        _ = try await phone.readExactly(16 + 14)
+        connection.stop()
+        let closed = expectation(description: "pending handshake socket closed")
+        let reader = Task {
+            do { _ = try await phone.read(max: 1); XCTFail("expected closed peer") }
+            catch MirrorError.closed { }
+            catch { XCTFail("unexpected error: \(error)") }
+            closed.fulfill()
+        }
+        await fulfillment(of: [closed], timeout: 3)
+        await phone.close()
+        await reader.value
+    }
+
     func testLocalPassiveSenderReplicatesEncryptedData() async throws {
         let (phone, mac) = PipeEnd.pair()
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
