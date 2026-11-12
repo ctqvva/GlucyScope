@@ -391,41 +391,62 @@ final class LocalMirrorConnection: MirrorConnection, @unchecked Sendable {
     private let statusHandler: @Sendable (MirrorLinkStatus) -> Void
     private let eventHandler: @Sendable (MirrorEvent) async -> Void
     private var task: Task<Void, Never>?
+    private let connect: @Sendable (String, UInt16) async -> MirrorTransport?
 
     init(pairing: MirrorPairing, store: MirrorFileStore,
          status: @escaping @Sendable (MirrorLinkStatus) -> Void,
-         events: @escaping @Sendable (MirrorEvent) async -> Void) {
+         events: @escaping @Sendable (MirrorEvent) async -> Void,
+         connect: @escaping @Sendable (String, UInt16) async -> MirrorTransport? = {
+             await TCPMirrorTransport.connect(host: $0, port: $1)
+         }) {
         self.pairing = pairing
         self.store = store
         self.statusHandler = status
         self.eventHandler = events
+        self.connect = connect
     }
 
     func start() {
         guard task == nil else { return }
-        let pairing = self.pairing, store = self.store, status = statusHandler, events = eventHandler
+        let pairing = self.pairing, store = self.store, status = statusHandler, events = eventHandler, connect = self.connect
         task = Task.detached {
             var delay: UInt64 = 2
             var synced = pairing.hasSynced
             while !Task.isCancelled {
+                var failure = "phone not reachable"
                 for host in pairing.hosts {
+                    guard !Task.isCancelled else { break }
                     status(.negotiating(viaLAN: true))
-                    guard let transport = await TCPMirrorTransport.connect(host: host, port: pairing.port) else { continue }
-                    status(.connected(route: "TCP"))
-                    delay = 2
+                    guard let transport = await connect(host, pairing.port) else { continue }
+                    guard !Task.isCancelled else { await transport.close(); break }
                     let session = MirrorSession(
                         transport: transport,
                         config: MirrorSessionConfig(label: pairing.label, key: pairing.key, role: .dialer, requestFullResend: !synced),
-                        store: store, emit: events)
-                    do { try await session.run() } catch {
-                        status(.failed(error.localizedDescription))
+                        store: store, emit: { event in
+                            guard !Task.isCancelled else { return }
+                            if case .handshakeCompleted = event { status(.connected(route: "TCP")) }
+                            await events(event)
+                        })
+                    do {
+                        try await withTaskCancellationHandler {
+                            try await session.run()
+                        } onCancel: {
+                            Task { await transport.close() }
+                        }
+                    } catch {
+                        failure = error.localizedDescription
                     }
-                    synced = true
+                    // A TCP connect alone does not prove the mirror handshake
+                    // succeeded. Failed attempts keep the first-sync reset
+                    // request on the next connection.
+                    let completed = await session.completedHandshake
+                    synced = synced || completed
+                    if completed { delay = 2 }
                     await transport.close()
                     break
                 }
                 if Task.isCancelled { break }
-                status(.failed("phone not reachable"))
+                status(.failed(failure))
                 try? await Task.sleep(nanoseconds: delay * 1_000_000_000)
                 delay = min(delay * 2, 60)
             }

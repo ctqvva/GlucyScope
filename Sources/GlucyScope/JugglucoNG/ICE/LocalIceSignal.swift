@@ -243,9 +243,9 @@ final class LocalIceSignal {
         s.utf8.count == tokenLength && s.utf8.allSatisfy { ($0 >= 48 && $0 <= 57) || ($0 >= 97 && $0 <= 102) }
     }
 
-    private static func credentials(_ sdp: String) -> [String]? {
+    static func credentials(_ sdp: String) -> [String]? {
         var ufrag: String?, pwd: String?
-        for line in sdp.split(whereSeparator: { $0 == "\n" || $0 == "\r" }) {
+        for line in sdp.split(whereSeparator: \.isNewline) {
             if line.hasPrefix("a=ice-ufrag:") { ufrag = String(line.dropFirst(12)) }
             if line.hasPrefix("a=ice-pwd:") { pwd = String(line.dropFirst(10)) }
         }

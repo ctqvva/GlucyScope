@@ -1,1 +1,45 @@
 # GlucyScope
+
+A native macOS 14+ menu bar CGM viewer, with a floating Glance panel,
+history workbench, widgets, and JugglucoNG Clone support. The app uses Apple
+frameworks only; SwiftPM has no third-party dependencies.
+
+## Build and test
+
+```sh
+swift test
+./build_app.sh             # release app + widget, no installation
+./build_app.sh --install   # install in /Applications and launch
+```
+
+Widget discovery requires an Apple Development signing identity. For an
+ad-hoc local build, use `CODESIGN_IDENTITY=- ./build_app.sh`.
+
+## JugglucoNG pairing
+
+In Settings, choose **Pair JugglucoNG phone**. On the same Wi-Fi, open
+JugglucoNG → Settings → Synchronization and select GlucyScope under nearby
+devices. Enable **Local network discovery** in **Clone network** on the phone
+and in **Hybrid network** on the Mac. Nearby visibility and LAN signaling
+are separate settings; seeing the Mac in the list does not mean LAN
+signaling is enabled.
+
+Away from the LAN, both devices need the same reachable rendezvous service.
+Some networks also require a configured TURN relay on the Mac. A phone stuck
+at **Put description** has not completed signaling; check rendezvous
+reachability and the phone's LAN discovery setting. Pairing preserves the
+phone's existing global Clone network settings.
+
+## Repository layout
+
+- `Sources/GlucyScope/`: app, models, views, services, and native Clone stack.
+- `Sources/GlucyScopeWidgets/`: WidgetKit extension.
+- `Tests/GlucyScopeTests/`: protocol, crypto, sensor, and interop tests.
+- `Tools/interop/`: optional peer built against a JugglucoNG checkout.
+- `Tools/repo-audit.py`: read-only audit of worktrees and unpublished work.
+- [Development and preservation workflow](docs/DEVELOPMENT.md).
+- [Original design plan](docs/PLAN.md).
+
+Build products and local signing selections are ignored. Keep source work
+in commits on named branches, push those branches, and use PRs to integrate
+them into `main`.

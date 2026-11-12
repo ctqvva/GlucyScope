@@ -24,7 +24,7 @@ struct MirrorSettingsSections: View {
                     Label("Visible to phones nearby as “GlucyScope on \(Host.current().localizedName ?? "Mac")”",
                           systemImage: "dot.radiowaves.left.and.right")
                         .font(ThemeFont.ui(12, weight: .medium))
-                    Text("On the phone: JugglucoNG → Settings → Exchange data → Mirror. Under nearby devices, tap GlucyScope and confirm. Both devices must be on the same Wi-Fi for this step; afterwards the phone is reached from anywhere.")
+                    Text("On the phone: JugglucoNG → Settings → Synchronization. Under nearby devices, tap GlucyScope and confirm. In Clone network, enable Local network discovery on the phone too. Both devices must be on the same Wi-Fi for local pairing; internet connections also need a reachable rendezvous server and, on some networks, TURN.")
                         .font(ThemeFont.ui(11))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -54,7 +54,7 @@ struct MirrorSettingsSections: View {
                 } label: {
                     Label("Pair JugglucoNG phone", systemImage: "plus.circle")
                 }
-                .adaptiveGlassButton()
+                .buttonStyle(.bordered)
                 .disabled(mirror.advertisingPairing != nil)
                 if let pairing = mirror.pairings.first(where: { $0.kind == .hybrid }), mirror.advertisingPairing == nil {
                     Button("Show to phone again") { mirror.advertise(pairing) }
@@ -66,6 +66,8 @@ struct MirrorSettingsSections: View {
         } footer: {
             Text("Receives every sensor JugglucoNG mirrors (Clone), including auto and raw lanes and calibrations. Hybrid connections use the LAN when both devices are home and the rendezvous server with STUN/TURN elsewhere; glucose data stays end-to-end encrypted. Phones that turn on “Broadcast on Network” appear here for local-only connections.")
                 .font(ThemeFont.ui(10))
+                .fixedSize(horizontal: false, vertical: true)
+                .multilineTextAlignment(.leading)
         }
     }
 
@@ -79,6 +81,7 @@ struct MirrorSettingsSections: View {
                 Text(pairing.name).font(ThemeFont.ui(12, weight: .medium))
                 Text("\(pairing.kind == .hybrid ? "Hybrid" : "Local") · \(pairing.enabled ? status.summary : "Disabled")")
                     .font(ThemeFont.mono(10)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Spacer()
             Toggle("", isOn: Binding(get: { pairing.enabled }, set: { mirror.setEnabled($0, for: pairing.id) }))
@@ -146,7 +149,7 @@ struct MirrorSettingsSections: View {
             DisclosureGroup("Hybrid network", isExpanded: $showNetwork) {
                 LabeledContent("Rendezvous") {
                     TextField(defaultRendezvous, text: $mirror.settings.rendezvousHost)
-                        .labelsHidden().font(ThemeFont.mono(11))
+                        .labelsHidden().font(ThemeFont.mono(11)).frame(maxWidth: 260)
                 }
                 LabeledContent("Rendezvous port") {
                     TextField("6789", value: $mirror.settings.rendezvousPort, format: .number.grouping(.never))
@@ -156,24 +159,32 @@ struct MirrorSettingsSections: View {
                 Toggle("Local network discovery", isOn: $mirror.settings.useLocalDiscovery)
                 LabeledContent("STUN") {
                     TextField("stun.l.google.com", text: $mirror.settings.stunHost)
-                        .labelsHidden().font(ThemeFont.mono(11))
+                        .labelsHidden().font(ThemeFont.mono(11)).frame(maxWidth: 260)
                 }
                 LabeledContent("TURN host") {
                     TextField("optional", text: turnBinding(\.host))
-                        .labelsHidden().font(ThemeFont.mono(11))
+                        .labelsHidden().font(ThemeFont.mono(11)).frame(maxWidth: 260)
                 }
                 LabeledContent("TURN user") {
-                    TextField("", text: turnBinding(\.username)).labelsHidden().font(ThemeFont.mono(11))
+                    TextField("", text: turnBinding(\.username))
+                        .labelsHidden().font(ThemeFont.mono(11)).frame(maxWidth: 260)
                 }
                 LabeledContent("TURN password") {
-                    SecureField("", text: turnBinding(\.password)).labelsHidden().font(ThemeFont.mono(11))
+                    SecureField("", text: turnBinding(\.password))
+                        .labelsHidden().font(ThemeFont.mono(11)).frame(maxWidth: 260)
                 }
                 Toggle("Use TURN server for STUN", isOn: $mirror.settings.useTurnForStun)
                     .disabled(mirror.settings.turn == nil)
             }
+            .textFieldStyle(.roundedBorder)
         } footer: {
-            Text("Use the same rendezvous server as the phone (JugglucoNG → Mirror → TURN Server). Empty uses JugglucoNG's default for this pairing. TURN is only needed when neither side can be reached directly.")
-                .font(ThemeFont.ui(10))
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Use the same rendezvous server as the phone (JugglucoNG → Synchronization → Clone network). Empty uses JugglucoNG's default for this pairing. TURN is only needed when neither side can be reached directly.")
+                Text("Local network discovery must be enabled on both devices (phone: Synchronization → Clone network). Nearby visibility only advertises the pairing; it does not enable LAN signaling. If the phone stays at “Put description”, check its rendezvous connection and enable local discovery for a same-Wi-Fi route.")
+            }
+            .font(ThemeFont.ui(10))
+            .fixedSize(horizontal: false, vertical: true)
+            .multilineTextAlignment(.leading)
         }
     }
 
