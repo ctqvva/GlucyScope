@@ -3,10 +3,24 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 APP_NAME="GlucyScope"
-BUNDLE="$APP_NAME.app"
+# Staged inside .build so a second, launchable copy never sits next to the
+# installed one: macOS resolves the bundle ID (login item, Spotlight, URL
+# scheme) to whichever copy it prefers, which silently ran stale builds.
+BUNDLE=".build/$APP_NAME.app"
+INSTALLED="/Applications/$APP_NAME.app"
 BUILD_TAG="$(date +"%Y%m%d.%H%M")"
-INSTALL=0
-if [ "${1:-}" = "--install" ]; then INSTALL=1; fi
+LSREG=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+INSTALL=1
+case "${1:-}" in
+    --no-install) INSTALL=0 ;;
+    --install|"") INSTALL=1 ;;
+    *) echo "usage: $0 [--no-install]" >&2; exit 2 ;;
+esac
+# Retire the old repo-root bundle location.
+if [ -d "$APP_NAME.app" ]; then
+    "$LSREG" -u "$PWD/$APP_NAME.app" 2>/dev/null || true
+    rm -rf "$APP_NAME.app"
+fi
 
 # Code signing: WidgetKit registration silently ignores ad-hoc signatures.
 # Provide one via env or a free "Apple Development" certificate
@@ -189,14 +203,16 @@ codesign -d --entitlements - "$WIDGET_BUNDLE" 2>/dev/null | grep -q app-sandbox 
 file "$WIDGET_BUNDLE/Contents/MacOS/GlucyScopeWidgets" | grep -q "executable" && echo "appex executable OK"
 
 if [ "$INSTALL" = "1" ]; then
-    echo "==> Installing to /Applications (canonical location for widget discovery)..."
-    pkill -x GlucyScope 2>/dev/null || true
-    rm -rf /Applications/GlucyScope.app
-    cp -R "$BUNDLE" /Applications/GlucyScope.app
-    LSREG=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
-    "$LSREG" -f -R -trusted /Applications/GlucyScope.app
-    pluginkit -a /Applications/GlucyScope.app/Contents/PlugIns/GlucyScopeWidgets.appex || true
-    open /Applications/GlucyScope.app
+    echo "==> Installing to $INSTALLED (canonical location for widget discovery)..."
+    pkill -x "$APP_NAME" 2>/dev/null || true
+    for _ in $(seq 1 25); do pgrep -x "$APP_NAME" >/dev/null || break; sleep 0.2; done
+    rm -rf "$INSTALLED"
+    cp -R "$BUNDLE" "$INSTALLED"
+    "$LSREG" -u "$PWD/$BUNDLE" 2>/dev/null || true
+    pluginkit -r "$PWD/$WIDGET_BUNDLE" 2>/dev/null || true
+    "$LSREG" -f -R -trusted "$INSTALLED"
+    pluginkit -a "$INSTALLED/Contents/PlugIns/GlucyScopeWidgets.appex" || true
+    open "$INSTALLED"
     sleep 3
     if pluginkit -m -p com.apple.widgetkit-extension -i com.glucyscope.app.widgets 2>/dev/null | grep -q glucyscope; then
         echo "widget registered OK"
@@ -208,6 +224,8 @@ if [ "$INSTALL" = "1" ]; then
     killall NotificationCenter 2>/dev/null || true
 fi
 
-echo "==> Done: $BUNDLE"
-echo "    Launch with: open $BUNDLE"
-echo "    Widgets: right-click Desktop > Edit Widgets > GlucyScope (use --install for system install + registration)"
+if [ "$INSTALL" = "1" ]; then
+    echo "==> Done: installed build $BUILD_TAG to $INSTALLED"
+else
+    echo "==> Done: staged $BUNDLE (not installed; run without --no-install to install)"
+fi
