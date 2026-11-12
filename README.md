@@ -8,8 +8,8 @@ frameworks only; SwiftPM has no third-party dependencies.
 
 ```sh
 swift test
-./build_app.sh             # release app + widget, no installation
-./build_app.sh --install   # install in /Applications and launch
+./build_app.sh                # build, install to /Applications and relaunch
+./build_app.sh --no-install   # only stage .build/GlucyScope.app
 ```
 
 Widget discovery requires an Apple Development signing identity. For an
