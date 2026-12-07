@@ -31,11 +31,34 @@ protocol MirrorConnection: AnyObject, Sendable {
 
 // MARK: - Hybrid (ICE) connection — side 1 of a JugglucoNG Hybrid Clone
 
+/// One receiver's first-sync state outlives any individual ICE generation.
+actor HybridMirrorSessions {
+    private var hasSynced: Bool
+
+    init(hasSynced: Bool) { self.hasSynced = hasSynced }
+
+    func run(transport: MirrorTransport, label: String, key: [UInt8], store: MirrorFileStore,
+             events: @escaping @Sendable (MirrorEvent) async -> Void) async throws {
+        try Task.checkCancellation()
+        let config = MirrorSessionConfig(label: label, key: key, role: .acceptor, requestFullResend: !hasSynced)
+        let session = MirrorSession(transport: transport, config: config, store: store) { event in
+            // The nonce exchange does not verify the key or finish the first
+            // transfer. Android sends suptodate after its update pass.
+            if case .upToDate = event { await self.markSynced() }
+            await events(event)
+        }
+        try await session.run()
+    }
+
+    private func markSynced() { hasSynced = true }
+}
+
 final class HybridMirrorConnection: MirrorConnection, @unchecked Sendable {
     private let pairing: MirrorPairing
     private let settings: HybridNetworkSettings
     private let store: MirrorFileStore
     private let queue: DispatchQueue
+    private let sessions: HybridMirrorSessions
     private let log = Logger(subsystem: "com.glucyscope.app", category: "hybrid")
     private let statusHandler: @Sendable (MirrorLinkStatus) -> Void
     private let eventHandler: @Sendable (MirrorEvent) async -> Void
@@ -76,6 +99,7 @@ final class HybridMirrorConnection: MirrorConnection, @unchecked Sendable {
         self.pairing = pairing
         self.settings = settings
         self.store = store
+        self.sessions = HybridMirrorSessions(hasSynced: pairing.hasSynced)
         self.queue = DispatchQueue(label: "com.glucyscope.hybrid.\(pairing.id.uuidString.prefix(8))")
         self.statusHandler = status
         self.eventHandler = events
@@ -92,6 +116,7 @@ final class HybridMirrorConnection: MirrorConnection, @unchecked Sendable {
     func stop() {
         queue.async { [self] in
             running = false
+            if let g = generation { log.info("Hybrid generation \(g.number) stopped locally") }
             teardown(notifyPeer: true)
             statusHandler(.idle)
         }
@@ -101,7 +126,10 @@ final class HybridMirrorConnection: MirrorConnection, @unchecked Sendable {
     func networkChanged() {
         queue.async { [self] in
             guard running else { return }
-            if let g = generation, g.link != nil, g.agent.state == .connected, g.remoteWasLocal { return }
+            if let g = generation {
+                if g.link != nil, g.agent.state == .connected, g.remoteWasLocal { return }
+                log.info("Hybrid generation \(g.number) restarting after a local network path change")
+            }
             retryDelay = 1
             newGeneration()
         }
@@ -166,7 +194,7 @@ final class HybridMirrorConnection: MirrorConnection, @unchecked Sendable {
             }
             local.onPeerGenerationChanged = { [weak self, weak g] in
                 guard let self, let g else { return }
-                self.restart(g, reason: "phone renegotiated", reportFailure: false, immediate: true)
+                self.restart(g, reason: "phone renegotiated via LAN", reportFailure: false, immediate: true)
             }
             if local.start() { g.local = local }
         }
@@ -201,7 +229,7 @@ final class HybridMirrorConnection: MirrorConnection, @unchecked Sendable {
                     if observed == nil || peer == lanPeer {
                         observed = peer
                     } else if peer != observed {
-                        await self.onQueue { self.restart(g, reason: "phone renegotiated", reportFailure: false, immediate: true) }
+                        await self.onQueue { self.restart(g, reason: "rendezvous reported a peer generation change", reportFailure: false, immediate: true) }
                         return
                     }
                 }
@@ -324,12 +352,10 @@ final class HybridMirrorConnection: MirrorConnection, @unchecked Sendable {
     private func runSession(_ g: Generation, _ link: IceDataLink) {
         guard let key = pairing.key else { return }
         let transport = IceMirrorTransport(link: link) {}
-        let config = MirrorSessionConfig(label: pairing.label, key: key, role: .acceptor,
-                                         requestFullResend: !pairing.hasSynced)
-        let session = MirrorSession(transport: transport, config: config, store: store, emit: eventHandler)
+        let sessions = self.sessions, label = pairing.label, store = self.store, events = eventHandler
         g.session = Task { [weak self, weak g] in
             do {
-                try await session.run()
+                try await sessions.run(transport: transport, label: label, key: key, store: store, events: events)
             } catch {
                 guard let self, let g else { return }
                 await self.onQueue {
@@ -347,7 +373,8 @@ final class HybridMirrorConnection: MirrorConnection, @unchecked Sendable {
 
     private func restart(_ g: Generation, reason: String, reportFailure: Bool, immediate: Bool = false) {
         guard generation === g, running else { return }
-        log.info("Hybrid restart: \(reason, privacy: .public)")
+        let signaling = g.remoteSet ? (g.remoteWasLocal ? "LAN" : "rendezvous") : "pending"
+        log.info("Hybrid generation \(g.number) restart (\(signaling, privacy: .public) signaling): \(reason, privacy: .public)")
         if reportFailure, !g.remoteWasLocal {
             let rendezvous = g.rendezvous
             let sdp = g.agent.localDescription()

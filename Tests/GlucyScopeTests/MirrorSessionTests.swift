@@ -155,6 +155,58 @@ final class MirrorSessionTests: XCTestCase {
         return b
     }
 
+    func testHybridResendIsRetriedUntilTheAuthenticatedUpdateCompletes() async throws {
+        let sessions = HybridMirrorSessions(hasSynced: false)
+        let store = makeStore()
+        let key = MirrorWire.key(fromPassword: "initial-sync-key")
+        let label = "Hybrid test"
+
+        func runGeneration(with sessions: HybridMirrorSessions, senderKey: [UInt8],
+                           file: [UInt8]? = nil, complete: Bool = false) async throws -> UInt8? {
+            let (phone, mac) = PipeEnd.pair()
+            let generation = Task {
+                try await sessions.run(transport: mac, label: label, key: key, store: store, events: { _ in })
+            }
+            do {
+                let phoneSender = FakeSender(pipe: phone)
+                let magic = try await phoneSender.dial(label: label, key: senderKey)
+                if let file {
+                    try await phoneSender.sendCommand(FakeSender.fileOnce("sensors/test.dat", offset: 0, data: file))
+                }
+                if complete {
+                    // Android sends the four-byte suptodate command after its complete update pass.
+                    try await phoneSender.sendCommand([UInt8(MirrorCommand.upToDate.rawValue), 0, 0, 0], ack: false)
+                }
+                await phone.close()
+                _ = await generation.result
+                return magic.last
+            } catch {
+                await phone.close()
+                _ = await generation.result
+                throw error
+            }
+        }
+
+        let wrongKey = MirrorWire.key(fromPassword: "wrong-sync-key")
+        let badAuth = try await runGeneration(with: sessions, senderKey: wrongKey, complete: true)
+        XCTAssertEqual(badAuth, 0)
+        let interrupted = try await runGeneration(with: sessions, senderKey: key, file: [1, 2, 3])
+        XCTAssertEqual(interrupted, 0, "unauthenticated completion must not count")
+        XCTAssertEqual(store.read("sensors/test.dat", offset: 0, length: 3), [1, 2, 3])
+        let firstSuccess = try await runGeneration(with: sessions, senderKey: key, file: [4, 5, 6], complete: true)
+        XCTAssertEqual(firstSuccess, 0, "authenticated partial transfer still retries the full sync")
+        XCTAssertEqual(store.read("sensors/test.dat", offset: 0, length: 3), [4, 5, 6])
+
+        for _ in 0..<2 {
+            let reconnect = try await runGeneration(with: sessions, senderKey: key)
+            XCTAssertEqual(reconnect, MirrorWire.receiveMagic.last, "ICE reconnect keeps sender progress")
+        }
+        let relaunched = try await runGeneration(with: HybridMirrorSessions(hasSynced: true), senderKey: key)
+        XCTAssertEqual(relaunched, MirrorWire.receiveMagic.last, "a loaded synced pairing keeps its cursor")
+        let pairedAgain = try await runGeneration(with: HybridMirrorSessions(hasSynced: false), senderKey: key)
+        XCTAssertEqual(pairedAgain, 0, "an explicit fresh pairing still requests a resend")
+    }
+
     func testEncryptedSessionReplicatesFilesAndAnswersQueries() async throws {
         let (senderEnd, receiverEnd) = PipeEnd.pair()
         let store = makeStore()
