@@ -80,6 +80,25 @@ final class MirrorFileStore: @unchecked Sendable {
         return true
     }
 
+    /// Atomically replace one complete snapshot, without exposing a partial or
+    /// broadly readable temporary file. Ordinary Clone writes remain positional.
+    func replaceSnapshot(_ relative: String, bytes: [UInt8]) -> Bool {
+        guard let destination = url(for: relative) else { return false }
+        let directory = destination.deletingLastPathComponent()
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o700])
+        } catch { return false }
+        var temporary = directory.appendingPathComponent(".snapshot.XXXXXX").path.utf8CString
+        let fd = temporary.withUnsafeMutableBufferPointer { Darwin.mkstemp($0.baseAddress!) }
+        guard fd >= 0 else { return false }
+        defer { _ = temporary.withUnsafeBufferPointer { Darwin.unlink($0.baseAddress!) } }
+        let written = pwriteAll(fd, bytes[...], offset: 0)
+        let closed = Darwin.close(fd) == 0
+        guard written, closed else { return false }
+        return temporary.withUnsafeBufferPointer { Darwin.rename($0.baseAddress!, destination.path) } == 0
+    }
+
     /// saskfile: read `length` bytes at `offset`; nil when the file is missing.
     func read(_ relative: String, offset: UInt32, length: UInt32) -> [UInt8]? {
         guard let url = url(for: relative) else { return nil }

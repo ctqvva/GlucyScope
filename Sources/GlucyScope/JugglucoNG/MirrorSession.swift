@@ -333,18 +333,31 @@ actor MirrorSession {
         if name.hasPrefix("mirror/backfill/") {
             return // history-recovery staging is not supported; accept and drop
         }
-        guard store.writeOnce(name, segments: segments) else { throw MirrorError.protocolViolation("fileonce write") }
-        changed.insert(name)
+        let calibrationPrefix = "mirror/calibration/"
+        if name.hasPrefix(calibrationPrefix), name.hasSuffix(".json") {
+            let serial = String(name.dropFirst(calibrationPrefix.count).dropLast(".json".count))
+            guard !serial.isEmpty, serial != ".", serial != "..",
+                  !serial.contains("/"), !serial.contains("\\\\") else { return }
 
-        if name.hasPrefix("mirror/calibration/"), name.hasSuffix(".json") {
-            let serial = String(name.dropFirst("mirror/calibration/".count).dropLast(".json".count))
-            var total = 0
-            for s in segments { total = max(total, s.offset + s.bytes.count) }
-            var payload = [UInt8](repeating: 0, count: total)
-            for s in segments { payload.replaceSubrange(s.offset..<(s.offset + s.bytes.count), with: s.bytes) }
-            let json = String(decoding: payload.prefix { $0 != 0 }, as: UTF8.self)
-            if !json.isEmpty { await emit(.calibrationProfile(serial: serial, json: json)) }
+            // The sender sends a complete JSON document at offset zero. Accept
+            // contiguous segments, but never let a fragment modify the last good profile.
+            var payload: [UInt8] = []
+            for segment in segments.sorted(by: { $0.offset < $1.offset }) {
+                guard segment.offset == payload.count, !segment.bytes.isEmpty else { return }
+                payload += segment.bytes
+            }
+            // Older callers may include a string terminator in the payload.
+            while payload.last == 0 { payload.removeLast() }
+            guard let json = String(bytes: payload, encoding: .utf8),
+                  CalibrationProfile.isCompleteSnapshot(Data(payload)) else { return }
+            guard store.replaceSnapshot(name, bytes: payload) else {
+                throw MirrorError.protocolViolation("calibration snapshot write")
+            }
+            await emit(.calibrationProfile(serial: serial, json: json))
+        } else {
+            guard store.writeOnce(name, segments: segments) else { throw MirrorError.protocolViolation("fileonce write") }
         }
+        changed.insert(name)
         if dowith & MirrorWire.streamUpdateBit != 0, dowith & MirrorWire.calibratedUpdateBits != MirrorWire.calibratedUpdateBits {
             await flushEvents()
             await emit(.glucose(sensorIndex: Int(dowith & MirrorWire.sensorIndexMask)))

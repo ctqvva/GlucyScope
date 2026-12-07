@@ -294,6 +294,61 @@ final class MirrorSessionTests: XCTestCase {
         XCTAssertTrue(logged.contains { if case .calibrationProfile("X-222227KUFY", _) = $0 { return true }; return false })
     }
 
+    func testShorterCalibrationSnapshotSurvivesReopeningTheStore() async throws {
+        let (phone, mac) = PipeEnd.pair()
+        let store = makeStore()
+        defer { try? FileManager.default.removeItem(at: store.root) }
+        let key = MirrorWire.key(fromPassword: "snapshot-fixture")
+        let events = EventLog()
+        let session = MirrorSession(transport: mac,
+            config: .init(label: "Clone", key: key, role: .acceptor, requestFullResend: false),
+            store: store, emit: { await events.add($0) })
+        let run = Task { try await session.run() }
+        let sender = FakeSender(pipe: phone)
+        _ = try await sender.dial(label: "Clone", key: key)
+
+        let relative = "mirror/calibration/sensor.json"
+        let longer = #"{"sensorId":"sensor","revision":4,"autoEnabled":true,"calibrations":[{"timestamp":1000,"sensorValue":5.0,"userValue":5.5}]}"#
+        let deleted = #"{"sensorId":"sensor","revision":5,"autoEnabled":true,"calibrations":[]}"#
+        let generic = "sensors/generic.dat"
+
+        func send(_ path: String, _ bytes: [UInt8], offset: Int32 = 0) async throws {
+            try await sender.sendCommand(FakeSender.fileOnce(path, offset: offset, data: bytes))
+        }
+
+        try await send(relative, Array(longer.utf8))
+        try await send(relative, Array(deleted.utf8), offset: 1) // not a complete snapshot
+        try await send(relative, Array(deleted.utf8.dropLast())) // incomplete JSON
+        try await send(relative, Array(deleted.utf8) + [0, 0x7b]) // embedded terminator
+        try await send(relative, Array(#"{"sensorId":"sensor"}"#.utf8)) // missing points
+        try await send(relative, Array(#"{"sensorId":"sensor","calibrations":[{}]}"#.utf8))
+        XCTAssertEqual(store.contents(relative), Array(longer.utf8), "invalid updates leave the last snapshot untouched")
+
+        try await send(relative, Array(deleted.utf8))
+        try await send(generic, [1, 2, 3, 4])
+        try await send(generic, [9], offset: 1)
+        await phone.close()
+        _ = await run.result
+
+        let reopened = MirrorFileStore(root: store.root)
+        let bytes = try XCTUnwrap(reopened.contents(relative))
+        XCTAssertEqual(bytes, Array(deleted.utf8), "a shorter snapshot must replace the old tail")
+        let profile = try XCTUnwrap(CalibrationProfile(json: String(decoding: bytes, as: UTF8.self)))
+        XCTAssertEqual(profile.revision, 5)
+        XCTAssertTrue(profile.points.isEmpty)
+        XCTAssertEqual(reopened.contents(generic), [1, 9, 3, 4], "generic Clone files still use positional writes")
+        let emitted = await events.all.compactMap { event -> String? in
+            if case .calibrationProfile("sensor", let json) = event { return json }
+            return nil
+        }
+        XCTAssertEqual(emitted, [longer, deleted], "the live event carries the same validated snapshot")
+        let file = try XCTUnwrap(reopened.url(for: relative))
+        let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
+        let directory = try FileManager.default.attributesOfItem(atPath: file.deletingLastPathComponent().path)
+        XCTAssertEqual((attributes[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+        XCTAssertEqual((directory[.posixPermissions] as? NSNumber)?.intValue, 0o700)
+    }
+
     func testWrongPasswordIsRejected() async throws {
         let (senderEnd, receiverEnd) = PipeEnd.pair()
         let session = MirrorSession(

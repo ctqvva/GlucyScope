@@ -34,6 +34,18 @@ struct CalibrationProfile: Sendable, Hashable {
     /// True when the profile's values are mmol/L.
     let isMmol: Bool
 
+    /// Require the fields a sender includes even when deleting every point;
+    /// the display parser alone is intentionally tolerant of older optional fields.
+    static func isCompleteSnapshot(_ data: Data) -> Bool {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let sensorId = root["sensorId"] as? String, !sensorId.isEmpty,
+              let rows = root["calibrations"] as? [[String: Any]] else { return false }
+        return rows.allSatisfy {
+            (($0["timestamp"] as? NSNumber)?.int64Value ?? 0) > 0 &&
+                $0["sensorValue"] is NSNumber && $0["userValue"] is NSNumber
+        }
+    }
+
     init?(json: String) {
         guard let data = json.data(using: .utf8),
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
