@@ -161,19 +161,26 @@ final class MirrorController {
     private func handle(_ event: MirrorEvent, from id: UUID) {
         switch event {
         case .handshakeCompleted:
-            if let i = pairings.firstIndex(where: { $0.id == id }), !pairings[i].hasSynced {
-                pairings[i].hasSynced = true
-                MirrorPairingStore.save(pairings)
-            }
+            markSynced(id, kind: .local)
             if advertisingPairing?.id == id { stopAdvertising() }
+        case .upToDate:
+            markSynced(id, kind: .hybrid)
+            scheduleReload(immediate: true)
         case .calibrationProfile(let serial, let json):
             if let p = CalibrationProfile(json: json) { profiles[serial] = p }
             scheduleReload(immediate: false)
-        case .glucose, .devicesReset, .upToDate:
+        case .glucose, .devicesReset:
             scheduleReload(immediate: true)
         case .filesChanged(let paths):
             if paths.contains(where: { $0.hasPrefix("sensors/") }) { scheduleReload(immediate: false) }
         }
+    }
+
+    private func markSynced(_ id: UUID, kind: MirrorPairing.Kind) {
+        guard let i = pairings.firstIndex(where: { $0.id == id && $0.kind == kind }),
+              !pairings[i].hasSynced else { return }
+        pairings[i].hasSynced = true
+        MirrorPairingStore.save(pairings)
     }
 
     // MARK: Pairing management
