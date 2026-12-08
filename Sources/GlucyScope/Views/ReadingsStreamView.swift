@@ -78,59 +78,43 @@ struct ReadingsStreamView: View {
     private static let sensorWidth: CGFloat = 50
 
     private func alignedStream(rows: [ReadingStreamRow.Aligned], traces: [MirrorTrace], primaryID: String?, palette: Palette) -> some View {
-        let names = Dictionary(grouping: traces, by: { $0.sensor.family }).mapValues(\.count)
-        return VStack(spacing: 2) {
-            HStack(spacing: 4) {
-                ForEach(traces) { trace in
-                    Text(names[trace.sensor.family] == 1 ? trace.sensor.family : trace.sensor.displayName)
-                        .font(ThemeFont.mono(9))
-                        .foregroundStyle(sensorColor(trace.id, primaryID: primaryID, palette: palette))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .frame(width: Self.sensorWidth)
-                        .help("\(trace.sensor.family) · \(trace.sensor.displayName)")
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 4)
-            ScrollView(.vertical, showsIndicators: false) {
-                LazyVStack(spacing: 1) {
-                    ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-                        let (time, first) = timestampLabel(date: row.timestamp,
-                                                           previous: index > 0 ? rows[index - 1].timestamp : nil)
-                        HStack(spacing: 4) {
-                            ForEach(traces.indices, id: \.self) { column in
-                                let reading = row.readings[column]
-                                let primary = traces[column].id == primaryID
-                                HStack(spacing: 2) {
-                                    if let reading {
-                                        Text(reading.entry.formattedValue(useMmol: store.config.useMmol))
-                                            .font(ThemeFont.mono(primary ? 14 : 12, weight: first ? .semibold : .regular))
-                                        Text(reading.metrics.trendArrow)
-                                            .font(ThemeFont.ui(primary ? 12 : 10))
-                                    }
+        return ScrollView(.vertical, showsIndicators: false) {
+            LazyVStack(spacing: 1) {
+                ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                    let (time, first) = timestampLabel(date: row.timestamp,
+                                                       previous: index > 0 ? rows[index - 1].timestamp : nil)
+                    HStack(spacing: 4) {
+                        ForEach(traces.indices, id: \.self) { column in
+                            let reading = row.readings[column]
+                            let primary = traces[column].id == primaryID
+                            HStack(spacing: 2) {
+                                if let reading {
+                                    Text(reading.entry.formattedValue(useMmol: store.config.useMmol))
+                                        .font(ThemeFont.mono(primary ? 14 : 12, weight: first ? .semibold : .regular))
+                                    Text(reading.metrics.trendArrow)
+                                        .font(ThemeFont.ui(primary ? 12 : 10))
                                 }
-                                .foregroundStyle(sensorColor(traces[column].id, primaryID: primaryID, palette: palette))
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.75)
-                                .frame(width: Self.sensorWidth)
-                                .help(reading.map { "\(traces[column].sensor.family) · \(Self.hourMinute($0.entry.timestamp))" } ?? "")
                             }
-                            Spacer(minLength: 0)
-                            Text(time)
-                                .font(ThemeFont.mono(14, weight: first ? .semibold : .regular))
-                                .foregroundStyle(palette.textDim)
+                            .foregroundStyle(sensorColor(traces[column].id, primaryID: primaryID, palette: palette))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                            .frame(width: Self.sensorWidth)
+                            .help(reading.map { "\(traces[column].sensor.family) · \(Self.hourMinute($0.entry.timestamp))" } ?? "")
                         }
-                        .padding(.vertical, 1.5)
-                        .padding(.horizontal, 4)
-                        .contentShape(Rectangle())
-                        .onHover { hovering in
-                            let id = primaryID.flatMap { primary in
-                                row.readings.compactMap { $0 }.first { $0.sensor?.id == primary }?.entry.id
-                            }
-                            if hovering { store.highlightedEntryID = id }
-                            else if store.highlightedEntryID == id { store.highlightedEntryID = nil }
+                        Spacer(minLength: 0)
+                        Text(time)
+                            .font(ThemeFont.mono(14, weight: first ? .semibold : .regular))
+                            .foregroundStyle(palette.textDim)
+                    }
+                    .padding(.vertical, 1.5)
+                    .padding(.horizontal, 4)
+                    .contentShape(Rectangle())
+                    .onHover { hovering in
+                        let id = primaryID.flatMap { primary in
+                            row.readings.compactMap { $0 }.first { $0.sensor?.id == primary }?.entry.id
                         }
+                        if hovering { store.highlightedEntryID = id }
+                        else if store.highlightedEntryID == id { store.highlightedEntryID = nil }
                     }
                 }
             }
