@@ -50,6 +50,7 @@ final class MirrorController {
     private(set) var sensors: [MirrorSensor] = []
     private(set) var profiles: [String: CalibrationProfile] = [:]
     private(set) var liveTraces: [MirrorTrace] = []
+    private(set) var selectedHistoryTraces: [MirrorTrace] = []
     private(set) var primaryTrace: MirrorTrace?
     private(set) var historyTrace: MirrorTrace?
     private(set) var historySensorName: String?
@@ -389,6 +390,7 @@ final class MirrorController {
             sensors = []
             profiles = [:]
             liveTraces = []
+            selectedHistoryTraces = []
             primaryTrace = nil
             historyTrace = nil
             historySensorName = nil
@@ -428,6 +430,8 @@ final class MirrorController {
         profiles = loaded.1
         let now = Date()
         liveTraces = loaded.2.filter { $0.isLive(at: now) }
+        let selected = selection.names.count > 1 ? selection.traces(from: loaded.2) : []
+        if selectedHistoryTraces != selected { selectedHistoryTraces = selected }
         primaryTrace = selection.primary(in: liveTraces)
         let comparisonReadings = selection.glanceTraces(from: loaded.2, at: now).map { trace in
             GlanceSnapshot.SensorReading(id: trace.id, label: sensorDisplayName(trace.sensor), family: trace.sensor.family,

@@ -336,7 +336,7 @@ struct PopoverChartView: View {
         let comparisons = peers.map { trace in
             let pool = trace.entries.filter { effectiveXDomain.contains($0.timestamp) }
             return ComparisonPlot(id: trace.id, segments: MirrorTrace.segments(pool).filter { $0.count > 1 },
-                                  color: comparisonColor(id: trace.id))
+                                  color: Self.comparisonColor(id: trace.id, scheme: colorScheme))
         }
         // NOTE: yTop must be computed in DISPLAY units. It was previously
         // computed in mmol unconditionally, so in mg/dL mode the domain came
@@ -606,10 +606,10 @@ struct PopoverChartView: View {
         let color: Color
     }
 
-    private func comparisonColor(id: String) -> Color {
+    static func comparisonColor(id: String, scheme: ColorScheme) -> Color {
         // Stable across launches and across sensors entering/leaving the chart.
         let hash = id.utf8.reduce(UInt64(14_695_981_039_346_656_037)) { ($0 ^ UInt64($1)) &* 1_099_511_628_211 }
-        let tones = colorScheme == .dark ? ["#A5A3D9", "#C39AAE", "#9CB68A"] : ["#706CA6", "#9A637D", "#627E52"]
+        let tones = scheme == .dark ? ["#A5A3D9", "#C39AAE", "#9CB68A"] : ["#706CA6", "#9A637D", "#627E52"]
         return Color(hex: tones[Int(hash % UInt64(tones.count))])
     }
 
@@ -621,7 +621,7 @@ struct PopoverChartView: View {
                     .help("Live source: \(mirror.sensorLabel(sensor))")
             }
             ForEach(peers) { peer in
-                legendItem(name: mirror.sensorDisplayName(peer.sensor), color: comparisonColor(id: peer.id), lineWidth: 1.25)
+                legendItem(name: mirror.sensorDisplayName(peer.sensor), color: Self.comparisonColor(id: peer.id, scheme: colorScheme), lineWidth: 1.25)
                     .accessibilityLabel("Comparison: \(mirror.sensorDisplayName(peer.sensor))")
                     .help("Comparison only: \(mirror.sensorLabel(peer.sensor))")
             }

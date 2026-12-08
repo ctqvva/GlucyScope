@@ -70,7 +70,7 @@ struct MenuSensorValues: View {
     var statusText: String {
         readings.map { reading in
             readout(reading) + (reading.isStale(at: now) ? " ◷" : "")
-        }.joined(separator: " · ")
+        }.joined(separator: "  ")
     }
 
     private func readout(_ reading: GlanceSnapshot.SensorReading) -> String {

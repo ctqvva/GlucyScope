@@ -73,8 +73,26 @@ final class MultiSensorGlanceTests: XCTestCase {
             return try XCTUnwrap(renderer.cgImage).width
         }
         let dual = MenuSensorValues(readings: [fresh, stale], useMmol: false, now: now)
-        XCTAssertEqual(dual.statusText, "105 → · 155 ◷")
+        XCTAssertEqual(dual.statusText, "105 →  155 ◷")
         XCTAssertGreaterThan(try width([fresh, stale]), try width([fresh]) + 25)
+    }
+
+    func testReadingsListKeepsOverlappingSensorTimestampsAndSamplesIndependently() {
+        let now = Date(timeIntervalSince1970: 1_000_000)
+        let a = trace("A", current: true, offset: 0, now: now)
+        let b = trace("B", current: false, offset: 0, now: now)
+        let newest = a.entries[0].date
+        func history(_ base: MirrorTrace, offsets: [Int64]) -> MirrorTrace {
+            MirrorTrace(sensor: base.sensor, entries: offsets.map { GlucoseEntry(date: newest + $0 * 60_000, sgv: 100) })
+        }
+        let traces = [history(a, offsets: [-10, -5, -4, 0]), history(b, offsets: [-8, -5, 0])]
+        let rows = ReadingStreamRow.merge(traces, fiveMinute: false)
+        XCTAssertEqual(rows.count, 7)
+        XCTAssertEqual(Set(rows.map(\.id)).count, 7)
+        XCTAssertEqual(rows.prefix(2).map { $0.sensor?.id }, ["A", "B"])
+        XCTAssertEqual(rows.prefix(2).map(\.entry.date), [newest, newest])
+        XCTAssertEqual(ReadingStreamRow.merge(traces, fiveMinute: true).map { $0.sensor?.id },
+                       ["A", "B", "A", "B", "A"])
     }
 
     private func reading(_ name: String, mgdl: Double, age: Double, now: Date) -> GlanceSnapshot.SensorReading {
