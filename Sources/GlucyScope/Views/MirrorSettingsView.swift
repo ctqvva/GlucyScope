@@ -98,11 +98,12 @@ struct MirrorSettingsSections: View {
 
     private var sensorSection: some View {
         Section {
-            Picker("Sensor", selection: Binding(
-                get: { mirror.selectedSensor?.name ?? "" },
-                set: { mirror.selectedSensorName = $0 })) {
-                ForEach(mirror.sensors.reversed()) { sensor in
-                    Text(sensorLabel(sensor)).tag(sensor.name)
+            Picker("Live sensor", selection: Binding(
+                get: { mirror.liveTraces.contains(where: { $0.id == mirror.selectedSensorName }) ? mirror.selectedSensorName : nil },
+                set: { mirror.chooseLiveSensor($0) })) {
+                Text("Automatic").tag(nil as String?)
+                ForEach(mirror.liveTraces) { trace in
+                    Text(mirror.sensorLabel(trace.sensor)).tag(trace.id as String?)
                 }
             }
             Picker("Value", selection: $mirror.lane) {
@@ -120,13 +121,6 @@ struct MirrorSettingsSections: View {
             Text("“Same as phone” follows the sensor's JugglucoNG view mode (Auto or Raw) and applies its fingerstick calibration exactly like the phone.")
                 .font(ThemeFont.ui(10))
         }
-    }
-
-    private func sensorLabel(_ s: MirrorSensor) -> String {
-        var label = "\(s.displayName) · \(s.family)"
-        if s.isCurrent { label += " · current" }
-        if s.finished { label += " · ended" }
-        return label
     }
 
     private func viewModeName(_ mode: Int) -> String {
@@ -214,15 +208,39 @@ struct MirrorSensorMenu: View {
     var body: some View {
         if !mirror.sensors.isEmpty {
             Menu {
-                Section("Sensor") {
-                    ForEach(mirror.sensors.reversed()) { sensor in
+                Section("Live sensor") {
+                    Button {
+                        mirror.chooseLiveSensor(nil)
+                    } label: {
+                        if mirror.selectedSensorName == nil && mirror.historySensorName == nil {
+                            Label("Automatic", systemImage: "checkmark")
+                        } else {
+                            Text("Automatic")
+                        }
+                    }
+                    ForEach(mirror.liveTraces) { trace in
                         Button {
-                            mirror.selectedSensorName = sensor.name
+                            mirror.chooseLiveSensor(trace.id)
                         } label: {
-                            if sensor.name == mirror.selectedSensor?.name {
-                                Label("\(sensor.displayName) · \(sensor.family)", systemImage: "checkmark")
+                            if trace.id == mirror.selectedSensor?.name && mirror.historySensorName == nil {
+                                Label(mirror.sensorLabel(trace.sensor), systemImage: "checkmark")
                             } else {
-                                Text("\(sensor.displayName) · \(sensor.family)\(sensor.finished ? " · ended" : "")")
+                                Text(mirror.sensorLabel(trace.sensor))
+                            }
+                        }
+                    }
+                }
+                if !mirror.historySensors.isEmpty {
+                    Section("Chart history only") {
+                        ForEach(mirror.historySensors) { sensor in
+                            Button {
+                                mirror.chooseHistorySensor(sensor.name)
+                            } label: {
+                                if sensor.name == mirror.historySensorName {
+                                    Label(mirror.sensorLabel(sensor), systemImage: "checkmark")
+                                } else {
+                                    Text(mirror.sensorLabel(sensor))
+                                }
                             }
                         }
                     }
@@ -237,7 +255,8 @@ struct MirrorSensorMenu: View {
                     }
                 }
             } label: {
-                Label(mirror.selectedSensor?.displayName ?? "Sensor", systemImage: "sensor.tag.radiowaves.forward")
+                Label((mirror.historySensor ?? mirror.selectedSensor).map { mirror.sensorDisplayName($0) } ?? "Sensor",
+                      systemImage: mirror.historySensor == nil ? "sensor.tag.radiowaves.forward" : "clock")
             }
             .menuStyle(.borderlessButton)
             .fixedSize()

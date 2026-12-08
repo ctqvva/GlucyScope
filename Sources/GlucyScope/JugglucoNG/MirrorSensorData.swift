@@ -31,6 +31,42 @@ struct MirrorReading: Hashable, Sendable {
     let rawMgdl: Double?   // raw lane
 }
 
+/// A chart trace belongs to exactly one physical sensor.
+struct MirrorTrace: Identifiable, Equatable, Sendable {
+    var id: String { sensor.name }
+    let sensor: MirrorSensor
+    let entries: [GlucoseEntry]
+
+    static let freshnessInterval: TimeInterval = 10 * 60
+
+    func isLive(at now: Date) -> Bool {
+        guard !sensor.finished, let latest = entries.last?.timestamp else { return false }
+        let age = now.timeIntervalSince(latest)
+        // Allow a little clock skew, but don't treat a bogus future date as live.
+        return age >= -60 && age < Self.freshnessInterval
+    }
+
+    /// The phone's current flag is only a preference, not evidence of fresh readings.
+    static func primary(in live: [MirrorTrace], preferredName: String?) -> MirrorTrace? {
+        live.first { $0.id == preferredName }
+            ?? live.first { $0.sensor.isCurrent }
+            ?? live.first
+    }
+
+    /// Break the comparison line across gaps rather than drawing fake readings.
+    static func segments(_ entries: [GlucoseEntry]) -> [[GlucoseEntry]] {
+        var segments: [[GlucoseEntry]] = []
+        for entry in entries {
+            if let last = segments.last?.last, entry.date - last.date <= 15 * 60_000 {
+                segments[segments.count - 1].append(entry)
+            } else {
+                segments.append([entry])
+            }
+        }
+        return segments
+    }
+}
+
 enum MirrorSensorData {
     static let mmolFactor = 18.0182
 

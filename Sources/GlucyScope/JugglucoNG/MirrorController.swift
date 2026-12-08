@@ -49,16 +49,17 @@ final class MirrorController {
 
     private(set) var sensors: [MirrorSensor] = []
     private(set) var profiles: [String: CalibrationProfile] = [:]
+    private(set) var liveTraces: [MirrorTrace] = []
+    private(set) var primaryTrace: MirrorTrace?
+    private(set) var historyTrace: MirrorTrace?
+    private(set) var historySensorName: String?
     private(set) var lastUpdate: Date?
     private(set) var latestReadingDate: Date?
     private(set) var discovered: [DiscoveredPhone] = []
     private(set) var advertisingPairing: MirrorPairing?
 
-    var selectedSensorName: String? {
-        didSet {
-            UserDefaults.standard.set(selectedSensorName, forKey: "GlucyScope.mirror.sensor")
-            if selectedSensorName != oldValue { scheduleReload(immediate: true) }
-        }
+    private(set) var selectedSensorName: String? {
+        didSet { UserDefaults.standard.set(selectedSensorName, forKey: "GlucyScope.mirror.sensor") }
     }
     var lane: MirrorLane {
         didSet {
@@ -70,6 +71,8 @@ final class MirrorController {
     @ObservationIgnored private var connections: [UUID: MirrorConnection] = [:]
     @ObservationIgnored private var stores: [UUID: MirrorFileStore] = [:]
     @ObservationIgnored private var reloadTask: Task<Void, Never>?
+    @ObservationIgnored private var profilesByPairing: [UUID: [String: CalibrationProfile]] = [:]
+    @ObservationIgnored private var expirationTask: Task<Void, Never>?
     @ObservationIgnored private var listener: NWListener?
     @ObservationIgnored private var browser: NWBrowser?
     @ObservationIgnored private var pathMonitor: NWPathMonitor?
@@ -88,17 +91,55 @@ final class MirrorController {
     /// True while a mirror delivered a reading in the last 10 minutes.
     var isProvidingData: Bool {
         guard let latestReadingDate else { return false }
-        return Date().timeIntervalSince(latestReadingDate) < 600
+        return Date().timeIntervalSince(latestReadingDate) < MirrorTrace.freshnessInterval
     }
 
     var hasPairings: Bool { !pairings.isEmpty }
 
-    var selectedSensor: MirrorSensor? {
-        sensors.first { $0.name == selectedSensorName } ?? defaultSensor
+    var selectedSensor: MirrorSensor? { primaryTrace?.sensor }
+
+    var historySensor: MirrorSensor? {
+        sensors.first { $0.name == historySensorName }
     }
 
-    private var defaultSensor: MirrorSensor? {
-        sensors.first { $0.isCurrent && !$0.finished } ?? sensors.filter { !$0.finished }.last ?? sensors.last
+    var historySensors: [MirrorSensor] {
+        let liveNames = Set(liveTraces.map(\.id))
+        return sensors.filter { !liveNames.contains($0.name) }.reversed()
+    }
+
+    func chooseLiveSensor(_ name: String?) {
+        historySensorName = nil
+        historyTrace = nil
+        selectedSensorName = name
+        scheduleReload(immediate: true)
+    }
+
+    func returnToLiveChart() {
+        historySensorName = nil
+        historyTrace = nil
+        scheduleReload(immediate: true)
+    }
+
+    func chooseHistorySensor(_ name: String) {
+        historySensorName = name
+        historyTrace = nil
+        scheduleReload(immediate: true)
+    }
+
+    func sensorDisplayName(_ sensor: MirrorSensor) -> String {
+        sensors.contains { $0.id != sensor.id && $0.displayName == sensor.displayName } ? sensor.name : sensor.displayName
+    }
+
+    func sensorLabel(_ sensor: MirrorSensor) -> String {
+        var label = "\(sensorDisplayName(sensor)) · \(sensor.family)"
+        if sensor.finished {
+            label += " · ended"
+        } else if liveTraces.contains(where: { $0.id == sensor.name }) {
+            label += sensor.isCurrent ? " · phone current" : " · live"
+        } else {
+            label += sensor.isCurrent ? " · phone current, no recent readings" : " · no recent readings"
+        }
+        return label
     }
 
     var summary: String {
@@ -108,9 +149,13 @@ final class MirrorController {
         return status.summary
     }
 
-    func profile(for sensor: MirrorSensor) -> CalibrationProfile? {
+    private nonisolated static func profile(for sensor: MirrorSensor, in profiles: [String: CalibrationProfile]) -> CalibrationProfile? {
         profiles[sensor.name] ?? profiles[sensor.displayName]
             ?? profiles.first { sensor.name.hasSuffix($0.key) || $0.key.hasSuffix(sensor.displayName) }?.value
+    }
+
+    func profile(for sensor: MirrorSensor) -> CalibrationProfile? {
+        Self.profile(for: sensor, in: profiles)
     }
 
     // MARK: Lifecycle
@@ -167,7 +212,7 @@ final class MirrorController {
             markSynced(id, kind: .hybrid)
             scheduleReload(immediate: true)
         case .calibrationProfile(let serial, let json):
-            if let p = CalibrationProfile(json: json) { profiles[serial] = p }
+            if let p = CalibrationProfile(json: json) { profilesByPairing[id, default: [:]][serial] = p }
             scheduleReload(immediate: false)
         case .glucose, .devicesReset:
             scheduleReload(immediate: true)
@@ -216,6 +261,7 @@ final class MirrorController {
         pairings[i].enabled = enabled
         MirrorPairingStore.save(pairings)
         if enabled { connect(pairings[i]) } else { disconnect(id) }
+        scheduleReload(immediate: true)
     }
 
     func rename(_ id: UUID, to name: String) {
@@ -230,6 +276,7 @@ final class MirrorController {
         if advertisingPairing?.id == id { stopAdvertising() }
         let pairing = pairings.remove(at: i)
         stores.removeValue(forKey: id)
+        profilesByPairing.removeValue(forKey: id)
         MirrorPairingStore.save(pairings)
         MirrorPairingStore.remove(pairing)
         scheduleReload(immediate: true)
@@ -323,37 +370,71 @@ final class MirrorController {
     }
 
     private func reload() async {
+        expirationTask?.cancel()
         guard let pairing = pairings.first(where: { $0.enabled && stores[$0.id] != nil }),
               let store = stores[pairing.id] else {
             sensors = []
+            profiles = [:]
+            liveTraces = []
+            primaryTrace = nil
+            historyTrace = nil
+            historySensorName = nil
+            latestReadingDate = nil
+            GlucoseStore.shared.withdrawMirrorSeries()
             return
         }
-        let loaded = await Task.detached { () -> ([MirrorSensor], [String: CalibrationProfile]) in
+        let lane = self.lane
+        let historyName = historySensorName
+        let liveProfiles = profilesByPairing[pairing.id] ?? [:]
+        let loaded = await Task.detached {
             let list = MirrorSensorData.sensors(in: store)
             var found: [String: CalibrationProfile] = [:]
             if let dir = store.url(for: "mirror/calibration"),
                let files = try? FileManager.default.contentsOfDirectory(atPath: dir.path) {
                 for file in files where file.hasSuffix(".json") {
                     if let bytes = store.contents("mirror/calibration/\(file)"),
-                       let p = CalibrationProfile(json: String(decoding: bytes, as: UTF8.self)) {
-                        found[String(file.dropLast(5))] = p
+                       let profile = CalibrationProfile(json: String(decoding: bytes, as: UTF8.self)) {
+                        found[String(file.dropLast(5))] = profile
                     }
                 }
             }
-            return (list, found)
+            found.merge(liveProfiles) { _, live in live }
+            // Finished sensors are only read on request, never used for the live feed.
+            let traces = list.reversed().compactMap { sensor -> MirrorTrace? in
+                guard !sensor.finished || sensor.name == historyName else { return nil }
+                let entries = Self.series(MirrorSensorData.readings(for: sensor, in: store),
+                                          sensor: sensor, lane: lane, profile: Self.profile(for: sensor, in: found))
+                return MirrorTrace(sensor: sensor, entries: entries)
+            }
+            return (list, found, traces)
         }.value
+        guard !Task.isCancelled else { return }
+
         sensors = loaded.0
-        profiles.merge(loaded.1) { _, new in new }
-        guard let sensor = selectedSensor else { return }
-        let lane = self.lane
-        let profile = profile(for: sensor)
-        let entries = await Task.detached {
-            MirrorController.series(MirrorSensorData.readings(for: sensor, in: store), sensor: sensor, lane: lane, profile: profile)
-        }.value
-        guard !entries.isEmpty else { return }
-        lastUpdate = Date()
-        latestReadingDate = entries.last.map { Date(timeIntervalSince1970: Double($0.date) / 1000) }
-        GlucoseStore.shared.applyMirrorSeries(entries)
+        profiles = loaded.1
+        let now = Date()
+        liveTraces = loaded.2.filter { $0.isLive(at: now) }
+        primaryTrace = MirrorTrace.primary(in: liveTraces, preferredName: selectedSensorName)
+        historyTrace = loaded.2.first { $0.id == historyName }
+        if historyTrace == nil { historySensorName = nil }
+        latestReadingDate = primaryTrace?.entries.last?.timestamp
+
+        if let primaryTrace {
+            lastUpdate = now
+            GlucoseStore.shared.applyMirrorSeries(primaryTrace.entries, sensorID: "\(pairing.id)/\(primaryTrace.id)")
+        } else {
+            GlucoseStore.shared.withdrawMirrorSeries()
+        }
+
+        // A vanished stream should stop displaying even if no more Clone events arrive.
+        if let earliest = liveTraces.compactMap({ $0.entries.last?.timestamp }).min() {
+            let delay = max(0.1, earliest.addingTimeInterval(MirrorTrace.freshnessInterval).timeIntervalSinceNow)
+            expirationTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                guard !Task.isCancelled else { return }
+                self?.scheduleReload(immediate: true)
+            }
+        }
     }
 
     /// Resolves the lane for every reading, the way JugglucoNG's display does:

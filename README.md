@@ -30,6 +30,13 @@ at **Put description** has not completed signaling; check rendezvous
 reachability and the phone's LAN discovery setting. Pairing preserves the
 phone's existing global Clone network settings.
 
+When the paired phone sends more than one live sensor, GlucyScope shows the
+others as dashed comparison traces in the menu-bar chart. **Automatic** prefers
+the phone's current sensor when its readings are fresh. Pick another live
+sensor in the footer to use it for the value, trend, stats and widgets. Use
+**Chart history only** to inspect an ended or stale sensor without changing the
+live source.
+
 ## Repository layout
 
 - `Sources/GlucyScope/`: app, models, views, services, and native Clone stack.

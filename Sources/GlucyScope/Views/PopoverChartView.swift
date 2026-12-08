@@ -100,6 +100,7 @@ struct PopoverChartView: View {
     @Environment(GlucoseStore.self) private var store
     @Environment(\.colorScheme) private var colorScheme
 
+    @State private var mirror = MirrorController.shared
     @State private var hoverDate: Date?
     @State private var dragStart: Date?
     @State private var dragEnd: Date?
@@ -114,19 +115,34 @@ struct PopoverChartView: View {
         let useMmol = store.config.useMmol
         let low = store.config.lowThreshold
         let high = store.config.highThreshold
-        let visible = store.entries
-        let forecast = store.forecast
+        let history = mirror.historySensor
+        let visible = history == nil ? store.entries : (mirror.historyTrace?.entries ?? [])
+        let peers = history == nil && store.activeSource == .mirror
+            ? mirror.liveTraces.filter { $0.id != mirror.selectedSensor?.name } : []
+        let forecast: [ForecastPoint] = history == nil ? store.forecast : []
         let showForecast: Bool = {
             guard !forecast.isEmpty, let latest = store.latestEntry else { return false }
             return Date().timeIntervalSince(latest.timestamp) < 10 * 60
         }()
 
         VStack(spacing: 0) {
-            topBar(palette: palette, visible: visible)
+            topBar(palette: palette, history: history)
+            if let history {
+                HStack {
+                    Label("Chart history: \(mirror.sensorDisplayName(history))", systemImage: "clock")
+                    Spacer()
+                    Text(visible.isEmpty ? "No readings" : "Readings and stats stay live")
+                }
+                .font(ThemeFont.mono(10))
+                .foregroundStyle(palette.textDim)
+                .padding(.bottom, 4)
+            } else if !peers.isEmpty {
+                comparisonLegend(peers: peers, palette: palette)
+            }
             ZStack(alignment: .top) {
                 chartBody(
                     palette: palette, useMmol: useMmol, low: low, high: high,
-                    visible: visible,
+                    visible: visible, peers: peers, isHistory: history != nil,
                     forecast: showForecast ? forecast : []
                 )
                 readoutPill(palette: palette, visible: visible)
@@ -135,6 +151,11 @@ struct PopoverChartView: View {
             .monospacedDigit()
         }
         .padding(8)
+        .onChange(of: mirror.historySensorName) {
+            zoom.reset()
+            hoverDate = nil
+            isDragging = false
+        }
         // Pinch travels the AppKit event stream (SwiftUI recognizers never
         // see trackpad gestures in this window); see installWheelMonitor.
         // Keyboard zoom (panel-key permitting): guaranteed non-gesture path.
@@ -146,7 +167,7 @@ struct PopoverChartView: View {
 
     // MARK: Top overlay bar
 
-    private func topBar(palette: Palette, visible: [GlucoseEntry]) -> some View {
+    private func topBar(palette: Palette, history: MirrorSensor?) -> some View {
         HStack(spacing: 4) {
             ForEach(horizons, id: \.self) { h in
                 Button(h == 24 ? "24h" : "\(Int(h))h") {
@@ -187,11 +208,18 @@ struct PopoverChartView: View {
             .background(Capsule().fill(palette.grid.opacity(0.18)))
             .foregroundStyle(palette.textDim)
             .help("Zoom out")
+            if history != nil {
+                Button("Back to live") { mirror.returnToLiveChart() }
+                    .buttonStyle(.plain)
+                    .font(ThemeFont.mono(10, weight: .semibold))
+                    .foregroundStyle(palette.textMain)
+                    .padding(.horizontal, 4)
+            }
             // Explicit way back: appears whenever the viewport left live
             // follow (pinch / pan), so explorations never strand the chart.
             if zoom.xRange != nil || zoom.yShiftFrac != 0 {
                 Button { zoom.reset() } label: {
-                    Label("Live", systemImage: "arrow.clockwise")
+                    Label(history == nil ? "Live" : "Reset", systemImage: "arrow.clockwise")
                 }
                 .buttonStyle(.plain)
                 .font(ThemeFont.mono(10, weight: .semibold))
@@ -244,7 +272,8 @@ struct PopoverChartView: View {
             return "\(f.string(from: start)) → \(f.string(from: end)) (\(dur))  ·  Δ \(fmt(delta))  ·  Min \(fmt(lo)) / Max \(fmt(hi))  ·  Mean \(fmt(mean))"
         }
         if !isDragging, let hov = hoverDate, let near = nearest(to: hov, in: pool) {
-            let m = store.metrics(at: near)
+            let index = visible.lastIndex { $0.id == near.id }
+            let m = index.map { VelocityMetrics.metrics(for: visible, at: $0) } ?? .flat
             let useMmol = store.config.useMmol
             let f = DateFormatter(); f.dateFormat = "HH:mm"
             let v = useMmol ? near.mmol : near.sgv
@@ -271,14 +300,16 @@ struct PopoverChartView: View {
 
     private func chartBody(
         palette: Palette, useMmol: Bool, low: Double, high: Double,
-        visible: [GlucoseEntry], forecast: [ForecastPoint]
+        visible: [GlucoseEntry], peers: [MirrorTrace], isHistory: Bool, forecast: [ForecastPoint]
     ) -> some View {
         func yValue(_ e: GlucoseEntry) -> Double { useMmol ? e.mmol : e.sgv }
         func yForecast(_ p: ForecastPoint) -> Double { useMmol ? p.valueMmol : p.valueMmol * GlucoseEntry.mgdlToMmol }
         let yFloor: Double = useMmol ? 2.2 : 2.2 * GlucoseEntry.mgdlToMmol
         // `visible` is the full retained history (panning may roam past the
         // horizon pills); the auto-follow domain still opens on the horizon.
-        let horizonCutoff = Date().addingTimeInterval(-store.horizonHours * 3600)
+        let anchor = isHistory ? (visible.last?.timestamp ?? Date()) : Date()
+        let horizonCutoff = anchor.addingTimeInterval(-store.horizonHours * 3600)
+        let bounds = peers.flatMap { [$0.entries.first?.timestamp, $0.entries.last?.timestamp].compactMap { $0 } }
         let autoEntries = visible.filter { $0.timestamp >= horizonCutoff }
         let xDomain: ClosedRange<Date> = {
             let base = autoEntries.isEmpty ? visible : autoEntries
@@ -286,9 +317,11 @@ struct PopoverChartView: View {
                 let now = Date()
                 return now.addingTimeInterval(-24 * 3600)...now
             }
-            let end = forecast.last?.date ?? last
-            let paddedEnd = max(end, last.addingTimeInterval(store.horizonHours * 3600 * 0.02))
-            return first...paddedEnd
+            let start = max(horizonCutoff, min(first, bounds.min() ?? first))
+            let newest = max(last, bounds.max() ?? last)
+            let end = forecast.last?.date ?? newest
+            let paddedEnd = max(end, newest.addingTimeInterval(store.horizonHours * 3600 * 0.02))
+            return min(start, first)...paddedEnd
         }()
         // Manual viewport (pinch / ⌘-scroll / two-finger pan) overrides the
         // auto-follow domain. Everything below scopes to the in-view window
@@ -300,12 +333,17 @@ struct PopoverChartView: View {
             return pool.isEmpty ? visible : pool
         }()
         let sampled = Downsampler.lttb(inView, threshold: 360)
+        let comparisons = peers.map { trace in
+            let pool = trace.entries.filter { effectiveXDomain.contains($0.timestamp) }
+            return ComparisonPlot(id: trace.id, segments: MirrorTrace.segments(pool).filter { $0.count > 1 },
+                                  color: comparisonColor(id: trace.id))
+        }
         // NOTE: yTop must be computed in DISPLAY units. It was previously
         // computed in mmol unconditionally, so in mg/dL mode the domain came
         // out as 39.6...12 (upper < lower) and Swift Charts crashed when the
         // popover opened. Guard the ordering defensively.
         let yTop: Double = {
-            let mx = inView.map(yValue).max() ?? (useMmol ? 10 : 10 * GlucoseEntry.mgdlToMmol)
+            let mx = (inView.map(yValue) + comparisons.flatMap { $0.segments.flatMap { $0.map(yValue) } }).max() ?? (useMmol ? 10 : 10 * GlucoseEntry.mgdlToMmol)
             // Forecast ceiling includes the cone top, in display units.
             let fm: Double = forecast.map { p in
                 yForecast(p) + ForecastCone.halfWidth(offsetMinutes: p.offsetMinutes, useMmol: useMmol)
@@ -315,15 +353,14 @@ struct PopoverChartView: View {
             let top = max(floor2, mx + span, fm + span / 1.5)
             return max(top, yFloor + (useMmol ? 5.0 : 90.0))
         }()
-        // Snapshot keeps the trackpad-gesture mapping live.
-        // Snapshot keeps the trackpad-gesture mapping live. Deferred past
-        // the render pass: writing observable state during body evaluation
-        // can freeze this view's updates (stale chart beside a live list).
-        if let ef = store.entries.first, let el = store.entries.last {
+        // Defer this observable update until after the render pass.
+        if let ef = visible.first, let el = visible.last {
             let auto = xDomain
-            let future = store.forecast.last?.date ?? el.timestamp
+            let fullFirst = min(ef.timestamp, bounds.min() ?? ef.timestamp)
+            let fullLast = max(el.timestamp, bounds.max() ?? el.timestamp)
+            let future = max(fullLast, forecast.last?.date ?? fullLast)
             DispatchQueue.main.async {
-                zoom.snapshot(auto: auto, fullFirst: ef.timestamp, fullLast: el.timestamp, futureBound: future)
+                zoom.snapshot(auto: auto, fullFirst: fullFirst, fullLast: fullLast, futureBound: future)
             }
         }
 
@@ -370,6 +407,7 @@ struct PopoverChartView: View {
                 )
                 .interpolationMethod(.catmullRom)
             }
+            comparisonMarks(comparisons, useMmol: useMmol)
             // Main curve with threshold-aware vertical gradient
             ForEach(sampled) { e in
                 LineMark(
@@ -448,7 +486,7 @@ struct PopoverChartView: View {
                     }
             }
             // Highlighted reading from the stream hover
-            if let hid = store.highlightedEntryID,
+            if !isHistory, let hid = store.highlightedEntryID,
                let h = visible.first(where: { $0.id == hid }) {
                 PointMark(x: .value("Time", h.timestamp), y: .value("Glucose", yValue(h)))
                     .foregroundStyle(.white)
@@ -560,6 +598,67 @@ struct PopoverChartView: View {
         }
         .onAppear(perform: installWheelMonitor)
         .onDisappear(perform: removeWheelMonitor)
+    }
+
+    private struct ComparisonPlot: Identifiable {
+        let id: String
+        let segments: [[GlucoseEntry]]
+        let color: Color
+    }
+
+    private func comparisonColor(id: String) -> Color {
+        // Stable across launches and across sensors entering/leaving the chart.
+        let hash = id.utf8.reduce(UInt64(14_695_981_039_346_656_037)) { ($0 ^ UInt64($1)) &* 1_099_511_628_211 }
+        let tones = colorScheme == .dark ? ["#A5A3D9", "#C39AAE", "#9CB68A"] : ["#706CA6", "#9A637D", "#627E52"]
+        return Color(hex: tones[Int(hash % UInt64(tones.count))])
+    }
+
+    private func comparisonLegend(peers: [MirrorTrace], palette: Palette) -> some View {
+        HStack(spacing: 10) {
+            if let sensor = mirror.selectedSensor {
+                legendItem(name: mirror.sensorDisplayName(sensor), color: palette.line, dash: [])
+                    .accessibilityLabel("Live source: \(mirror.sensorDisplayName(sensor))")
+                    .help("Live source: \(mirror.sensorLabel(sensor))")
+            }
+            ForEach(peers) { peer in
+                legendItem(name: mirror.sensorDisplayName(peer.sensor), color: comparisonColor(id: peer.id), dash: [4, 3])
+                    .accessibilityLabel("Comparison: \(mirror.sensorDisplayName(peer.sensor))")
+                    .help("Comparison only: \(mirror.sensorLabel(peer.sensor))")
+            }
+            Spacer(minLength: 0)
+        }
+        .font(ThemeFont.mono(10))
+        .lineLimit(1)
+        .padding(.bottom, 4)
+    }
+
+    private func legendItem(name: String, color: Color, dash: [CGFloat]) -> some View {
+        HStack(spacing: 4) {
+            Path { path in
+                path.move(to: CGPoint(x: 0, y: 1))
+                path.addLine(to: CGPoint(x: 17, y: 1))
+            }
+            .stroke(color, style: StrokeStyle(lineWidth: dash.isEmpty ? 1.8 : 1, lineCap: .round, dash: dash))
+            .frame(width: 17, height: 2)
+            Text(name)
+        }
+        .foregroundStyle(color)
+    }
+
+    @ChartContentBuilder
+    private func comparisonMarks(_ comparisons: [ComparisonPlot], useMmol: Bool) -> some ChartContent {
+        ForEach(comparisons) { comparison in
+            ForEach(comparison.segments.indices, id: \.self) { segment in
+                ForEach(Downsampler.lttb(comparison.segments[segment], threshold: 180)) { entry in
+                    LineMark(x: .value("Time", entry.timestamp),
+                             y: .value("Comparison glucose", entry.displayValue(useMmol: useMmol)),
+                             series: .value("Sensor trace", "peer-\(comparison.id)-\(segment)"))
+                        .foregroundStyle(comparison.color)
+                        .lineStyle(StrokeStyle(lineWidth: 1, lineCap: .round, dash: [4, 3]))
+                        .interpolationMethod(.linear)
+                }
+            }
+        }
     }
 
     // MARK: Trackpad gestures (scroll / pinch never reach SwiftUI gestures)
