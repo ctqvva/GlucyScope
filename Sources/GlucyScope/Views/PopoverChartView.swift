@@ -616,12 +616,12 @@ struct PopoverChartView: View {
     private func comparisonLegend(peers: [MirrorTrace], palette: Palette) -> some View {
         HStack(spacing: 10) {
             if let sensor = mirror.selectedSensor {
-                legendItem(name: mirror.sensorDisplayName(sensor), color: palette.line, dash: [])
+                legendItem(name: mirror.sensorDisplayName(sensor), color: palette.line, lineWidth: 1.8)
                     .accessibilityLabel("Live source: \(mirror.sensorDisplayName(sensor))")
                     .help("Live source: \(mirror.sensorLabel(sensor))")
             }
             ForEach(peers) { peer in
-                legendItem(name: mirror.sensorDisplayName(peer.sensor), color: comparisonColor(id: peer.id), dash: [4, 3])
+                legendItem(name: mirror.sensorDisplayName(peer.sensor), color: comparisonColor(id: peer.id), lineWidth: 1.25)
                     .accessibilityLabel("Comparison: \(mirror.sensorDisplayName(peer.sensor))")
                     .help("Comparison only: \(mirror.sensorLabel(peer.sensor))")
             }
@@ -632,13 +632,13 @@ struct PopoverChartView: View {
         .padding(.bottom, 4)
     }
 
-    private func legendItem(name: String, color: Color, dash: [CGFloat]) -> some View {
+    private func legendItem(name: String, color: Color, lineWidth: CGFloat) -> some View {
         HStack(spacing: 4) {
             Path { path in
                 path.move(to: CGPoint(x: 0, y: 1))
                 path.addLine(to: CGPoint(x: 17, y: 1))
             }
-            .stroke(color, style: StrokeStyle(lineWidth: dash.isEmpty ? 1.8 : 1, lineCap: .round, dash: dash))
+            .stroke(color, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
             .frame(width: 17, height: 2)
             Text(name)
         }
@@ -654,7 +654,7 @@ struct PopoverChartView: View {
                              y: .value("Comparison glucose", entry.displayValue(useMmol: useMmol)),
                              series: .value("Sensor trace", "peer-\(comparison.id)-\(segment)"))
                         .foregroundStyle(comparison.color)
-                        .lineStyle(StrokeStyle(lineWidth: 1, lineCap: .round, dash: [4, 3]))
+                        .lineStyle(StrokeStyle(lineWidth: 1.25, lineCap: .round, lineJoin: .round))
                         .interpolationMethod(.linear)
                 }
             }

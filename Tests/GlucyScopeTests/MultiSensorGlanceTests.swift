@@ -73,6 +73,9 @@ final class MultiSensorGlanceTests: XCTestCase {
             renderer.scale = 2
             return try XCTUnwrap(renderer.cgImage).width
         }
+        let dual = MenuSensorValues(readings: [fresh, stale], useMmol: false, now: now,
+                                    low: 3.4, high: 8.9, palette: .dark)
+        XCTAssertEqual(String(dual.statusText.characters), "105 → · 155 ◷")
         XCTAssertGreaterThan(try width([fresh, stale]), try width([fresh]) + 25)
     }
 
