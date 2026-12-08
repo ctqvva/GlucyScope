@@ -6,7 +6,6 @@ import AppKit
 struct PopoverRootView: View {
     @Environment(GlucoseStore.self) private var store
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         let palette = Palette.current(colorScheme)

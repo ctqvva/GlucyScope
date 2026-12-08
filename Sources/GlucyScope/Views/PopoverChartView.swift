@@ -730,16 +730,7 @@ private struct ChartTrackpadSurface: NSViewRepresentable {
             let visible = window.isVisible && window.occlusionState.contains(.visible)
             guard wasVisible != visible else { return }
             wasVisible = visible
-            zoom?.hoverDate = nil
-            guard visible else { return }
-            // A cached popover may reopen without a SwiftUI appearance
-            // callback. macOS only delivers magnification to the active app.
-            DispatchQueue.main.async { [weak self, weak window] in
-                guard let self, let window, self.window === window,
-                      self.wasVisible, window.isVisible else { return }
-                if !NSApp.isActive { NSApp.activate(ignoringOtherApps: true) }
-                if window.canBecomeKey && !window.isKeyWindow { window.makeKey() }
-            }
+            if zoom?.hoverDate != nil { zoom?.hoverDate = nil }
         }
 
         private func route(_ event: NSEvent) -> NSEvent? {
