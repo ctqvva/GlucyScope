@@ -98,12 +98,16 @@ struct MirrorSettingsSections: View {
 
     private var sensorSection: some View {
         Section {
-            Picker("Live sensor", selection: Binding(
-                get: { mirror.liveTraces.contains(where: { $0.id == mirror.selectedSensorName }) ? mirror.selectedSensorName : nil },
-                set: { mirror.chooseLiveSensor($0) })) {
-                Text("Automatic").tag(nil as String?)
-                ForEach(mirror.liveTraces) { trace in
-                    Text(mirror.sensorLabel(trace.sensor)).tag(trace.id as String?)
+            if !mirror.selectableSensors.isEmpty {
+                ForEach(mirror.selectableSensors) { sensor in
+                    Toggle(mirror.sensorLabel(sensor), isOn: Binding(
+                        get: { mirror.isChecked(sensor) },
+                        set: { _ in mirror.toggleSensor(sensor) }
+                    ))
+                    .toggleStyle(.checkbox)
+                }
+                if !mirror.sensorSelection.isAutomatic {
+                    Button("Use automatic sensor") { mirror.useAutomaticSensor() }
                 }
             }
             Picker("Value", selection: $mirror.lane) {
@@ -205,29 +209,31 @@ struct MirrorSettingsSections: View {
 struct MirrorSensorMenu: View {
     @State private var mirror = MirrorController.shared
 
+    private var sensorMenuTitle: String {
+        if let history = mirror.historySensor { return mirror.sensorDisplayName(history) }
+        let count = mirror.selectableSensors.filter { mirror.isChecked($0) }.count
+        if count > 1 { return "\(count) sensors" }
+        return mirror.selectedSensor.map { mirror.sensorDisplayName($0) } ?? "Sensor"
+    }
+
     var body: some View {
         if !mirror.sensors.isEmpty {
             Menu {
-                Section("Live sensor") {
+                Section("Live sensors") {
                     Button {
-                        mirror.chooseLiveSensor(nil)
+                        mirror.useAutomaticSensor()
                     } label: {
-                        if mirror.selectedSensorName == nil && mirror.historySensorName == nil {
+                        if mirror.sensorSelection.isAutomatic {
                             Label("Automatic", systemImage: "checkmark")
                         } else {
                             Text("Automatic")
                         }
                     }
-                    ForEach(mirror.liveTraces) { trace in
-                        Button {
-                            mirror.chooseLiveSensor(trace.id)
-                        } label: {
-                            if trace.id == mirror.selectedSensor?.name && mirror.historySensorName == nil {
-                                Label(mirror.sensorLabel(trace.sensor), systemImage: "checkmark")
-                            } else {
-                                Text(mirror.sensorLabel(trace.sensor))
-                            }
-                        }
+                    ForEach(mirror.selectableSensors) { sensor in
+                        Toggle(mirror.sensorLabel(sensor), isOn: Binding(
+                            get: { mirror.isChecked(sensor) },
+                            set: { _ in mirror.toggleSensor(sensor) }
+                        ))
                     }
                 }
                 if !mirror.historySensors.isEmpty {
@@ -255,7 +261,7 @@ struct MirrorSensorMenu: View {
                     }
                 }
             } label: {
-                Label((mirror.historySensor ?? mirror.selectedSensor).map { mirror.sensorDisplayName($0) } ?? "Sensor",
+                Label(sensorMenuTitle,
                       systemImage: mirror.historySensor == nil ? "sensor.tag.radiowaves.forward" : "clock")
             }
             .menuStyle(.borderlessButton)

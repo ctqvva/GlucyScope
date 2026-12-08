@@ -30,12 +30,15 @@ at **Put description** has not completed signaling; check rendezvous
 reachability and the phone's LAN discovery setting. Pairing preserves the
 phone's existing global Clone network settings.
 
-When the paired phone sends more than one live sensor, GlucyScope shows the
-others as dashed comparison traces in the menu-bar chart. **Automatic** prefers
-the phone's current sensor when its readings are fresh. Pick another live
-sensor in the footer to use it for the value, trend, stats and widgets. Use
-**Chart history only** to inspect an ended or stale sensor without changing the
-live source.
+Use the sensor checkboxes in the footer or Settings to show multiple readings
+side by side in the menu bar and widgets. Stale sensors keep their last reading,
+clearly marked as stale. Only checked live sensors appear together on the chart.
+The first fresh checked sensor supplies the primary stats and alerts. With one
+fresh sensor selected, the original single-reading display still applies. If
+that sensor goes stale, the app can fall back without replacing the explicitly
+checked reading in the menu bar or widget.
+Use **Chart history only** to inspect an ended or stale sensor without changing
+the live source.
 
 ## Repository layout
 

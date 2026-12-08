@@ -37,7 +37,7 @@ struct MirrorTrace: Identifiable, Equatable, Sendable {
     let sensor: MirrorSensor
     let entries: [GlucoseEntry]
 
-    static let freshnessInterval: TimeInterval = 10 * 60
+    static let freshnessInterval = GlanceSnapshot.staleInterval
 
     func isLive(at now: Date) -> Bool {
         guard !sensor.finished, let latest = entries.last?.timestamp else { return false }
@@ -64,6 +64,55 @@ struct MirrorTrace: Identifiable, Equatable, Sendable {
             }
         }
         return segments
+    }
+}
+
+/// Empty preferences mean one automatically selected sensor, not all sensors.
+struct MirrorSensorSelection: Equatable, Sendable {
+    private(set) var names: [String]
+
+    init(names: [String] = []) {
+        var seen = Set<String>()
+        self.names = names.filter { seen.insert($0).inserted }
+    }
+
+    var isAutomatic: Bool { names.isEmpty }
+
+    func checked(_ name: String, automatic: String?) -> Bool {
+        isAutomatic ? name == automatic : names.contains(name)
+    }
+
+    mutating func toggle(_ name: String, automatic: String?) {
+        if isAutomatic, let automatic {
+            guard automatic != name else { return } // can't uncheck the only automatic reading
+            names = [automatic]
+        }
+        if let index = names.firstIndex(of: name) { names.remove(at: index) }
+        else { names.append(name) }
+    }
+
+    func primary(in live: [MirrorTrace]) -> MirrorTrace? {
+        names.lazy.compactMap { name in live.first { $0.id == name } }.first
+            ?? MirrorTrace.primary(in: live, preferredName: nil)
+    }
+
+    func traces(from available: [MirrorTrace]) -> [MirrorTrace] {
+        names.compactMap { name in available.first { $0.id == name } }
+    }
+
+    /// The regular glance shows the single fresh primary. Explicit stale
+    /// choices and multiple choices need a sensor-attributed readout instead.
+    func glanceTraces(from available: [MirrorTrace], at now: Date) -> [MirrorTrace] {
+        let checked = traces(from: available)
+        if checked.count > 1 || checked.first.map({ !$0.isLive(at: now) }) == true {
+            return checked
+        }
+        return []
+    }
+
+    func comparisonTraces(in live: [MirrorTrace], primaryID: String?) -> [MirrorTrace] {
+        guard names.count > 1 else { return [] }
+        return traces(from: live).filter { $0.id != primaryID }
     }
 }
 

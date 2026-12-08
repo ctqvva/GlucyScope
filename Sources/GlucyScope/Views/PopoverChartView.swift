@@ -118,7 +118,7 @@ struct PopoverChartView: View {
         let history = mirror.historySensor
         let visible = history == nil ? store.entries : (mirror.historyTrace?.entries ?? [])
         let peers = history == nil && store.activeSource == .mirror
-            ? mirror.liveTraces.filter { $0.id != mirror.selectedSensor?.name } : []
+            ? mirror.sensorSelection.comparisonTraces(in: mirror.liveTraces, primaryID: mirror.selectedSensor?.id) : []
         let forecast: [ForecastPoint] = history == nil ? store.forecast : []
         let showForecast: Bool = {
             guard !forecast.isEmpty, let latest = store.latestEntry else { return false }

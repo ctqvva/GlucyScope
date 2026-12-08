@@ -14,6 +14,7 @@ public final class GlucoseStore {
     private var cachedEntries: [GlucoseEntry] = []
     private var mirrorEntries: [GlucoseEntry]?
     private var mirrorSensorID: String?
+    private(set) var comparisonReadings: [GlanceSnapshot.SensorReading] = []
     public var config: AppConfiguration {
         didSet { ConfigurationStore.save(config) }
     }
@@ -30,6 +31,7 @@ public final class GlucoseStore {
     private var pollTask: Task<Void, Never>?
     private var didColdStart = false
     private var lastWidgetReloadKey: Int64?
+    private var lastWidgetSensorReadings: [GlanceSnapshot.SensorReading] = []
 
     private init() {
         self.config = ConfigurationStore.load()
@@ -222,12 +224,17 @@ public final class GlucoseStore {
     /// The mirror already persists its per-sensor history in the Clone store.
     /// Keep the selected live series separate from imported and HTTP history
     /// so switching sensors never mixes trends or overwrites that cache.
-    func applyMirrorSeries(_ series: [GlucoseEntry], sensorID: String) {
+    func applyMirrorSeries(_ series: [GlucoseEntry], sensorID: String, comparison: [GlanceSnapshot.SensorReading]) {
         guard !series.isEmpty else { return }
+        let comparisonChanged = comparisonReadings != comparison
+        comparisonReadings = comparison
         let previousLatest = entries.last?.date
         let changedSensor = mirrorSensorID != sensorID
         let pruned = storage.prune(series, retentionDays: config.sanitizedRetentionDays)
-        guard changedSensor || mirrorEntries != pruned else { return }
+        guard changedSensor || mirrorEntries != pruned else {
+            if comparisonChanged { publishGlanceSnapshot() }
+            return
+        }
         mirrorSensorID = sensorID
         mirrorEntries = pruned
         activeSource = .mirror
@@ -246,8 +253,13 @@ public final class GlucoseStore {
     }
 
     /// Drop only the presentation buffer. The Clone and HTTP histories stay on disk.
-    func withdrawMirrorSeries() {
-        guard mirrorEntries != nil else { return }
+    func withdrawMirrorSeries(comparison: [GlanceSnapshot.SensorReading] = []) {
+        let comparisonChanged = comparisonReadings != comparison
+        comparisonReadings = comparison
+        guard mirrorEntries != nil else {
+            if comparisonChanged { publishGlanceSnapshot() }
+            return
+        }
         mirrorSensorID = nil
         mirrorEntries = nil
         activeSource = cachedEntries.isEmpty ? .none : .cache
@@ -268,11 +280,13 @@ public final class GlucoseStore {
             useMmol: config.useMmol,
             lowMmol: config.lowThreshold,
             highMmol: config.highThreshold,
-            metrics: latestMetrics
+            metrics: latestMetrics,
+            sensorReadings: comparisonReadings
         ))
         let key = entries.last?.date
-        if force || key != lastWidgetReloadKey {
+        if force || key != lastWidgetReloadKey || comparisonReadings != lastWidgetSensorReadings {
             lastWidgetReloadKey = key
+            lastWidgetSensorReadings = comparisonReadings
             WidgetCenter.shared.reloadAllTimelines()
         }
     }

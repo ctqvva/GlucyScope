@@ -58,8 +58,8 @@ final class MirrorController {
     private(set) var discovered: [DiscoveredPhone] = []
     private(set) var advertisingPairing: MirrorPairing?
 
-    private(set) var selectedSensorName: String? {
-        didSet { UserDefaults.standard.set(selectedSensorName, forKey: "GlucyScope.mirror.sensor") }
+    private(set) var sensorSelection: MirrorSensorSelection {
+        didSet { UserDefaults.standard.set(sensorSelection.names, forKey: "GlucyScope.mirror.sensors") }
     }
     var lane: MirrorLane {
         didSet {
@@ -81,7 +81,9 @@ final class MirrorController {
 
     private init() {
         settings = MirrorPairingStore.loadSettings()
-        selectedSensorName = UserDefaults.standard.string(forKey: "GlucyScope.mirror.sensor")
+        let preferences = UserDefaults.standard
+        let legacy = preferences.string(forKey: "GlucyScope.mirror.sensor").map { [$0] } ?? []
+        sensorSelection = MirrorSensorSelection(names: preferences.stringArray(forKey: "GlucyScope.mirror.sensors") ?? legacy)
         lane = MirrorLane(rawValue: UserDefaults.standard.string(forKey: "GlucyScope.mirror.lane") ?? "") ?? .followPhone
         pairings = MirrorPairingStore.load()
     }
@@ -107,11 +109,22 @@ final class MirrorController {
         return sensors.filter { !liveNames.contains($0.name) }.reversed()
     }
 
-    func chooseLiveSensor(_ name: String?) {
-        historySensorName = nil
-        historyTrace = nil
-        selectedSensorName = name
-        scheduleReload(immediate: true)
+    var selectableSensors: [MirrorSensor] {
+        sensors.filter { !$0.finished || sensorSelection.names.contains($0.id) }.reversed()
+    }
+
+    func isChecked(_ sensor: MirrorSensor) -> Bool {
+        sensorSelection.checked(sensor.id, automatic: primaryTrace?.id)
+    }
+
+    func toggleSensor(_ sensor: MirrorSensor) {
+        sensorSelection.toggle(sensor.id, automatic: primaryTrace?.id)
+        returnToLiveChart()
+    }
+
+    func useAutomaticSensor() {
+        sensorSelection = MirrorSensorSelection()
+        returnToLiveChart()
     }
 
     func returnToLiveChart() {
@@ -385,6 +398,7 @@ final class MirrorController {
         }
         let lane = self.lane
         let historyName = historySensorName
+        let selection = sensorSelection
         let liveProfiles = profilesByPairing[pairing.id] ?? [:]
         let loaded = await Task.detached {
             let list = MirrorSensorData.sensors(in: store)
@@ -401,7 +415,7 @@ final class MirrorController {
             found.merge(liveProfiles) { _, live in live }
             // Finished sensors are only read on request, never used for the live feed.
             let traces = list.reversed().compactMap { sensor -> MirrorTrace? in
-                guard !sensor.finished || sensor.name == historyName else { return nil }
+                guard !sensor.finished || sensor.name == historyName || selection.names.contains(sensor.id) else { return nil }
                 let entries = Self.series(MirrorSensorData.readings(for: sensor, in: store),
                                           sensor: sensor, lane: lane, profile: Self.profile(for: sensor, in: found))
                 return MirrorTrace(sensor: sensor, entries: entries)
@@ -414,16 +428,22 @@ final class MirrorController {
         profiles = loaded.1
         let now = Date()
         liveTraces = loaded.2.filter { $0.isLive(at: now) }
-        primaryTrace = MirrorTrace.primary(in: liveTraces, preferredName: selectedSensorName)
+        primaryTrace = selection.primary(in: liveTraces)
+        let comparisonReadings = selection.glanceTraces(from: loaded.2, at: now).map { trace in
+            GlanceSnapshot.SensorReading(id: trace.id, label: sensorDisplayName(trace.sensor), family: trace.sensor.family,
+                                         latest: GlanceSnapshot.latest(in: trace.entries), ended: trace.sensor.finished,
+                                         isPrimary: trace.id == primaryTrace?.id)
+        }
         historyTrace = loaded.2.first { $0.id == historyName }
         if historyTrace == nil { historySensorName = nil }
         latestReadingDate = primaryTrace?.entries.last?.timestamp
 
         if let primaryTrace {
             lastUpdate = now
-            GlucoseStore.shared.applyMirrorSeries(primaryTrace.entries, sensorID: "\(pairing.id)/\(primaryTrace.id)")
+            GlucoseStore.shared.applyMirrorSeries(primaryTrace.entries, sensorID: "\(pairing.id)/\(primaryTrace.id)",
+                                                comparison: comparisonReadings)
         } else {
-            GlucoseStore.shared.withdrawMirrorSeries()
+            GlucoseStore.shared.withdrawMirrorSeries(comparison: comparisonReadings)
         }
 
         // A vanished stream should stop displaying even if no more Clone events arrive.

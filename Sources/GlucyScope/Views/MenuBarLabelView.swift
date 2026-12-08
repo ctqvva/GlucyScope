@@ -13,7 +13,12 @@ struct MenuBarLabelView: View {
     var body: some View {
         let palette = Palette.current(colorScheme)
         let useMmol = store.config.useMmol
-        if let latest = store.latestEntry {
+        if !store.comparisonReadings.isEmpty {
+            TimelineView(.periodic(from: .now, by: 30)) { context in
+                MenuSensorValues(readings: store.comparisonReadings, useMmol: useMmol, now: context.date,
+                                 low: store.config.lowThreshold, high: store.config.highThreshold, palette: palette)
+            }
+        } else if let latest = store.latestEntry {
             let m = store.latestMetrics
             let stale = store.isStale
             // Engine always yields a TrendState; the guard below is belt and
@@ -48,5 +53,52 @@ struct MenuBarLabelView: View {
                 }
             }
         }
+    }
+}
+
+
+// The same view is exercised by the synthetic menu-bar render test.
+struct MenuSensorValues: View {
+    let readings: [GlanceSnapshot.SensorReading]
+    let useMmol: Bool
+    let now: Date
+    let low: Double
+    let high: Double
+    let palette: Palette
+
+    var body: some View {
+        HStack(spacing: 5) {
+            ForEach(Array(readings.enumerated()), id: \.element.id) { index, reading in
+                if index > 0 {
+                    Text("·").foregroundStyle(palette.textLabel).accessibilityHidden(true)
+                }
+                sensorValue(reading)
+            }
+        }
+        .font(ThemeFont.mono(13, weight: .semibold))
+        .monospacedDigit()
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private func sensorValue(_ reading: GlanceSnapshot.SensorReading) -> some View {
+        let stale = reading.isStale(at: now)
+        let latest = reading.latest
+        let value = latest?.formattedValue(useMmol: useMmol) ?? "–"
+        let content = stale ? value : "\(value) \(latest?.arrow ?? "")"
+        return HStack(spacing: 3) {
+            if stale {
+                Text(content).foregroundStyle(palette.textDim).opacity(0.65)
+            } else if let latest {
+                Text(content).glucoseForeground(mmol: latest.sgv / GlucoseEntry.mgdlToMmol,
+                                                low: low, high: high, palette: palette)
+            }
+            if stale {
+                Image(systemName: "clock")
+                    .font(.system(size: 9))
+                    .foregroundStyle(.orange)
+            }
+        }
+        .help("\(reading.family) · \(reading.label)\(stale ? " · \(reading.statusLabel)" : "")")
+        .accessibilityLabel("\(reading.family), \(reading.label), \(content)\(stale ? ", \(reading.statusLabel)" : "")")
     }
 }
