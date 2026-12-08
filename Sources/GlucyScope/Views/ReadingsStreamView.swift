@@ -86,19 +86,21 @@ struct ReadingsStreamView: View {
                     HStack(spacing: 4) {
                         ForEach(traces.indices, id: \.self) { column in
                             let reading = row.readings[column]
-                            let primary = traces[column].id == primaryID
-                            HStack(spacing: 2) {
+                            Group {
                                 if let reading {
-                                    Text(reading.entry.formattedValue(useMmol: store.config.useMmol))
-                                        .font(ThemeFont.mono(primary ? 14 : 12, weight: first ? .semibold : .regular))
-                                    Text(reading.metrics.trendArrow)
-                                        .font(ThemeFont.ui(primary ? 12 : 10))
+                                    Text(MenuSensorValues.inlineReadout(
+                                        reading.entry.formattedValue(useMmol: store.config.useMmol),
+                                        arrow: reading.metrics.trendArrow
+                                    ))
+                                    .font(ThemeFont.ui(13, weight: first ? .semibold : .regular))
+                                } else {
+                                    Color.clear.frame(height: 0).accessibilityHidden(true)
                                 }
                             }
                             .foregroundStyle(sensorColor(traces[column].id, primaryID: primaryID, palette: palette))
                             .lineLimit(1)
                             .minimumScaleFactor(0.75)
-                            .frame(width: Self.sensorWidth)
+                            .frame(width: Self.sensorWidth, alignment: .leading)
                             .help(reading.map { "\(traces[column].sensor.family) · \(Self.hourMinute($0.entry.timestamp))" } ?? "")
                         }
                         Spacer(minLength: 0)
@@ -106,7 +108,7 @@ struct ReadingsStreamView: View {
                             .font(ThemeFont.mono(14, weight: first ? .semibold : .regular))
                             .foregroundStyle(palette.textDim)
                     }
-                    .padding(.vertical, 1.5)
+                    .padding(.vertical, 1)
                     .padding(.horizontal, 4)
                     .contentShape(Rectangle())
                     .onHover { hovering in
@@ -169,7 +171,7 @@ struct ReadingsStreamView: View {
                 .font(ThemeFont.mono(14, weight: first ? .semibold : .regular))
                 .foregroundStyle(palette.textDim)
         }
-        .padding(.vertical, 1.5)
+        .padding(.vertical, 1)
         .padding(.horizontal, 4)
         .background(isHover ? palette.grid.opacity(0.25) : Color.clear)
         .clipShape(RoundedRectangle(cornerRadius: 4))
