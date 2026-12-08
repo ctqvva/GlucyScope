@@ -15,12 +15,14 @@ struct ReadingsStreamView: View {
         let traces = mirror.selectedHistoryTraces
         let multisensor = traces.count > 1
         let primaryID = mirror.selectedSensor?.id
-        let rows = multisensor
-            ? ReadingStreamRow.merge(traces, fiveMinute: store.streamMode5m)
-            : ReadingStreamRow.sample(store.entries, fiveMinute: store.streamMode5m)
         VStack(spacing: 0) {
             headerControl(palette: palette)
-            streamList(rows: rows, multisensor: multisensor, primaryID: primaryID, palette: palette)
+            if multisensor {
+                let rows = ReadingStreamRow.aligned(traces, fiveMinute: store.streamMode5m)
+                alignedStream(rows: rows, traces: traces, primaryID: primaryID, palette: palette)
+            } else {
+                streamList(rows: ReadingStreamRow.sample(store.entries, fiveMinute: store.streamMode5m), palette: palette)
+            }
             tirRibbon(palette: palette)
             statsFooter(palette: palette)
         }
@@ -60,26 +62,91 @@ struct ReadingsStreamView: View {
 
     // MARK: Rows
 
-    private func streamList(rows: [ReadingStreamRow], multisensor: Bool, primaryID: String?, palette: Palette) -> some View {
+    private func streamList(rows: [ReadingStreamRow], palette: Palette) -> some View {
         ScrollView(.vertical, showsIndicators: false) {
             LazyVStack(spacing: 1) {
                 ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-                    let (time, first) = timestampLabel(index: index, rows: rows)
-                    rowView(row, time: time, first: first, multisensor: multisensor,
-                            highlightsPrimary: !multisensor || row.sensor?.id == primaryID, palette: palette)
+                    let (time, first) = timestampLabel(date: row.entry.timestamp,
+                                                       previous: index > 0 ? rows[index - 1].entry.timestamp : nil)
+                    rowView(row, time: time, first: first, palette: palette)
                 }
             }
         }
         .frame(height: 215)
     }
 
-    private func timestampLabel(index: Int, rows: [ReadingStreamRow]) -> (String, Bool) {
-        let date = rows[index].entry.timestamp
-        guard index > 0 else { return (Self.hourMinute(date), true) }
+    private static let sensorWidth: CGFloat = 50
+
+    private func alignedStream(rows: [ReadingStreamRow.Aligned], traces: [MirrorTrace], primaryID: String?, palette: Palette) -> some View {
+        let names = Dictionary(grouping: traces, by: { $0.sensor.family }).mapValues(\.count)
+        return VStack(spacing: 2) {
+            HStack(spacing: 4) {
+                ForEach(traces) { trace in
+                    Text(names[trace.sensor.family] == 1 ? trace.sensor.family : trace.sensor.displayName)
+                        .font(ThemeFont.mono(9))
+                        .foregroundStyle(sensorColor(trace.id, primaryID: primaryID, palette: palette))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .frame(width: Self.sensorWidth)
+                        .help("\(trace.sensor.family) · \(trace.sensor.displayName)")
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 4)
+            ScrollView(.vertical, showsIndicators: false) {
+                LazyVStack(spacing: 1) {
+                    ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                        let (time, first) = timestampLabel(date: row.timestamp,
+                                                           previous: index > 0 ? rows[index - 1].timestamp : nil)
+                        HStack(spacing: 4) {
+                            ForEach(traces.indices, id: \.self) { column in
+                                let reading = row.readings[column]
+                                let primary = traces[column].id == primaryID
+                                HStack(spacing: 2) {
+                                    if let reading {
+                                        Text(reading.entry.formattedValue(useMmol: store.config.useMmol))
+                                            .font(ThemeFont.mono(primary ? 14 : 12, weight: first ? .semibold : .regular))
+                                        Text(reading.metrics.trendArrow)
+                                            .font(ThemeFont.ui(primary ? 12 : 10))
+                                    }
+                                }
+                                .foregroundStyle(sensorColor(traces[column].id, primaryID: primaryID, palette: palette))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+                                .frame(width: Self.sensorWidth)
+                                .help(reading.map { "\(traces[column].sensor.family) · \(Self.hourMinute($0.entry.timestamp))" } ?? "")
+                            }
+                            Spacer(minLength: 0)
+                            Text(time)
+                                .font(ThemeFont.mono(14, weight: first ? .semibold : .regular))
+                                .foregroundStyle(palette.textDim)
+                        }
+                        .padding(.vertical, 1.5)
+                        .padding(.horizontal, 4)
+                        .contentShape(Rectangle())
+                        .onHover { hovering in
+                            let id = primaryID.flatMap { primary in
+                                row.readings.compactMap { $0 }.first { $0.sensor?.id == primary }?.entry.id
+                            }
+                            if hovering { store.highlightedEntryID = id }
+                            else if store.highlightedEntryID == id { store.highlightedEntryID = nil }
+                        }
+                    }
+                }
+            }
+        }
+        .frame(height: 215)
+    }
+
+    private func sensorColor(_ id: String, primaryID: String?, palette: Palette) -> Color {
+        id == primaryID ? palette.line : PopoverChartView.comparisonColor(id: id, scheme: colorScheme)
+    }
+
+    private func timestampLabel(date: Date, previous: Date?) -> (String, Bool) {
+        guard let previous else { return (Self.hourMinute(date), true) }
         let cal = Calendar.current
-        let prev = rows[index - 1].entry.timestamp
-        let hourChanged = cal.component(.hour, from: date) != cal.component(.hour, from: prev)
-            || !cal.isDate(date, inSameDayAs: prev)
+        let hourChanged = cal.component(.hour, from: date) != cal.component(.hour, from: previous)
+            || !cal.isDate(date, inSameDayAs: previous)
         return (hourChanged ? Self.hourMinute(date) : Self.minuteOnly(date), false)
     }
 
@@ -91,8 +158,7 @@ struct ReadingsStreamView: View {
         let f = DateFormatter(); f.dateFormat = ":mm"; return f.string(from: d)
     }
 
-    private func rowView(_ row: ReadingStreamRow, time: String, first: Bool, multisensor: Bool,
-                         highlightsPrimary: Bool, palette: Palette) -> some View {
+    private func rowView(_ row: ReadingStreamRow, time: String, first: Bool, palette: Palette) -> some View {
         let entry = row.entry
         let metrics = row.metrics
         let isHover = hoveredID == row.id
@@ -109,16 +175,8 @@ struct ReadingsStreamView: View {
                 .font(ThemeFont.ui(12))
                 .foregroundStyle(palette.textDim)
                 .frame(width: 16)
-            if let sensor = row.sensor {
-                Text(row.sensorLabel ?? sensor.family)
-                    .font(ThemeFont.mono(9))
-                    .foregroundStyle(highlightsPrimary ? palette.line : PopoverChartView.comparisonColor(id: sensor.id, scheme: colorScheme))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .accessibilityLabel("\(sensor.family) \(sensor.displayName)")
-            }
-            Spacer(minLength: 0)
-            if isHover && !multisensor {
+            Spacer()
+            if isHover {
                 Text(delta)
                     .font(ThemeFont.mono(10))
                     .foregroundStyle(palette.textLabel)
@@ -131,11 +189,10 @@ struct ReadingsStreamView: View {
         .padding(.horizontal, 4)
         .background(isHover ? palette.grid.opacity(0.25) : Color.clear)
         .clipShape(RoundedRectangle(cornerRadius: 4))
-        .help(row.sensor.map { "\($0.family) · \($0.displayName) · \(Self.hourMinute(entry.timestamp)) · Δ \(delta)" } ?? "")
         .onHover { hovering in
             if hovering {
                 hoveredID = row.id
-                store.highlightedEntryID = highlightsPrimary ? entry.id : nil
+                store.highlightedEntryID = entry.id
             } else if hoveredID == row.id {
                 hoveredID = nil
                 store.highlightedEntryID = nil
@@ -221,36 +278,60 @@ struct ReadingStreamRow: Identifiable {
     let entry: GlucoseEntry
     let metrics: VelocityMetrics
     let sensor: MirrorSensor?
-    let sensorLabel: String?
     var id: ID { ID(sensor: sensor?.id, time: entry.id) }
 
     /// Downsample each sensor independently. Never average sources, invent a
     /// value, or attach one sensor's trend to another sensor's reading.
     static func sample(_ entries: [GlucoseEntry], fiveMinute: Bool,
-                       sensor: MirrorSensor? = nil, label: String? = nil) -> [Self] {
+                       sensor: MirrorSensor? = nil) -> [Self] {
         var rows: [Self] = []
         var last: Int64?
         for index in entries.indices.reversed() {
             let entry = entries[index]
             if fiveMinute, let last, last - entry.date < 270_000 { continue }
             rows.append(Self(entry: entry, metrics: VelocityMetrics.metrics(for: entries, at: index),
-                             sensor: sensor, sensorLabel: label))
+                             sensor: sensor))
             last = entry.date
             if rows.count == 60 { break }
         }
         return rows
     }
 
-    static func merge(_ traces: [MirrorTrace], fiveMinute: Bool) -> [Self] {
-        let familyCounts = Dictionary(grouping: traces, by: { $0.sensor.family }).mapValues(\.count)
-        let order = Dictionary(uniqueKeysWithValues: traces.enumerated().map { ($0.element.id, $0.offset) })
-        return traces.flatMap { trace in
-            let sensor = trace.sensor
-            let label = familyCounts[sensor.family] == 1 ? sensor.family : sensor.displayName
-            return sample(trace.entries, fiveMinute: fiveMinute, sensor: sensor, label: label)
-        }.sorted { lhs, rhs in
-            if lhs.entry.date != rhs.entry.date { return lhs.entry.date > rhs.entry.date }
-            return order[lhs.sensor?.id ?? "", default: 0] < order[rhs.sensor?.id ?? "", default: 0]
+    struct Aligned: Identifiable {
+        struct ID: Hashable {
+            let timeSlot: Int64
+            let offset: Int
+        }
+        let id: ID
+        let readings: [ReadingStreamRow?]
+        var timestamp: Date { Date(timeIntervalSince1970: Double(id.timeSlot) / 1000) }
+    }
+
+    /// Keep a fixed column per sensor. A time slot contains only actual
+    /// observations in that minute (or five-minute window), never carry-over.
+    static func aligned(_ traces: [MirrorTrace], fiveMinute: Bool) -> [Aligned] {
+        let bucket: Int64 = fiveMinute ? 300_000 : 60_000
+        var slots: [Int64: [[ReadingStreamRow]]] = [:]
+        for (column, trace) in traces.enumerated() {
+            var previous: Int64?
+            var count = 0
+            for index in trace.entries.indices.reversed() {
+                let entry = trace.entries[index]
+                let slot = (entry.date / bucket) * bucket
+                if fiveMinute && slot == previous { continue }
+                previous = slot
+                slots[slot, default: Array(repeating: [], count: traces.count)][column].append(
+                    Self(entry: entry, metrics: VelocityMetrics.metrics(for: trace.entries, at: index), sensor: trace.sensor))
+                count += 1
+                if count == 60 { break }
+            }
+        }
+        return slots.keys.sorted(by: >).flatMap { timeSlot -> [Aligned] in
+            guard let columns = slots[timeSlot], let count = columns.map(\.count).max() else { return [] }
+            return (0..<count).map { offset in
+                Aligned(id: .init(timeSlot: timeSlot, offset: offset),
+                        readings: columns.map { $0.indices.contains(offset) ? $0[offset] : nil })
+            }
         }
     }
 }

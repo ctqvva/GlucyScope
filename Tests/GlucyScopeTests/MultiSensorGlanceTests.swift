@@ -77,22 +77,23 @@ final class MultiSensorGlanceTests: XCTestCase {
         XCTAssertGreaterThan(try width([fresh, stale]), try width([fresh]) + 25)
     }
 
-    func testReadingsListKeepsOverlappingSensorTimestampsAndSamplesIndependently() {
-        let now = Date(timeIntervalSince1970: 1_000_000)
-        let a = trace("A", current: true, offset: 0, now: now)
-        let b = trace("B", current: false, offset: 0, now: now)
-        let newest = a.entries[0].date
-        func history(_ base: MirrorTrace, offsets: [Int64]) -> MirrorTrace {
-            MirrorTrace(sensor: base.sensor, entries: offsets.map { GlucoseEntry(date: newest + $0 * 60_000, sgv: 100) })
+    func testReadingsListAlignsByMinuteWithoutFillingMissingSensors() {
+        let now = Date(timeIntervalSince1970: 120_000)
+        func history(_ name: String, seconds: [Int64]) -> MirrorTrace {
+            let base = trace(name, current: name == "A", offset: 0, now: now)
+            let newest = base.entries[0].date
+            return MirrorTrace(sensor: base.sensor, entries: seconds.map { GlucoseEntry(date: newest + $0 * 1000, sgv: 100) })
         }
-        let traces = [history(a, offsets: [-10, -5, -4, 0]), history(b, offsets: [-8, -5, 0])]
-        let rows = ReadingStreamRow.merge(traces, fiveMinute: false)
-        XCTAssertEqual(rows.count, 7)
-        XCTAssertEqual(Set(rows.map(\.id)).count, 7)
-        XCTAssertEqual(rows.prefix(2).map { $0.sensor?.id }, ["A", "B"])
-        XCTAssertEqual(rows.prefix(2).map(\.entry.date), [newest, newest])
-        XCTAssertEqual(ReadingStreamRow.merge(traces, fiveMinute: true).map { $0.sensor?.id },
-                       ["A", "B", "A", "B", "A"])
+        let traces = [history("A", seconds: [3, 10, 64, 130]), history("B", seconds: [25, 135])]
+        let rows = ReadingStreamRow.aligned(traces, fiveMinute: false)
+        XCTAssertEqual(rows.map { $0.readings.map { $0?.sensor?.id } },
+                       [["A", "B"], ["A", nil], ["A", "B"], ["A", nil]])
+        XCTAssertEqual(Set(rows.map(\.id)).count, 4)
+        XCTAssertNotEqual(rows[0].readings[0]?.entry.date, rows[0].readings[1]?.entry.date)
+        let grouped = ReadingStreamRow.aligned(traces, fiveMinute: true)
+        XCTAssertEqual(grouped.count, 1)
+        XCTAssertEqual(grouped[0].readings.map { $0?.entry.date },
+                       traces.map { $0.entries.last?.date })
     }
 
     private func reading(_ name: String, mgdl: Double, age: Double, now: Date) -> GlanceSnapshot.SensorReading {
