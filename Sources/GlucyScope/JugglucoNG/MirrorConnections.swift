@@ -61,6 +61,8 @@ final class HybridMirrorConnection: MirrorConnection, @unchecked Sendable {
     private let sessions: HybridMirrorSessions
     private let rendezvousRequest: (@Sendable (String, String, String, [UInt8]) async -> RendezvousClient.Response?)?
     private let fallbackDelay: Duration
+    private let negotiationTimeout: DispatchTimeInterval
+    private let iceServersOverride: IceServers?
     private let log = Logger(subsystem: "com.glucyscope.app", category: "hybrid")
     private let statusHandler: @Sendable (MirrorLinkStatus) -> Void
     private let eventHandler: @Sendable (MirrorEvent) async -> Void
@@ -102,13 +104,16 @@ final class HybridMirrorConnection: MirrorConnection, @unchecked Sendable {
          status: @escaping @Sendable (MirrorLinkStatus) -> Void,
          events: @escaping @Sendable (MirrorEvent) async -> Void,
          rendezvousRequest: (@Sendable (String, String, String, [UInt8]) async -> RendezvousClient.Response?)? = nil,
-         fallbackDelay: Duration = .seconds(2)) {
+         fallbackDelay: Duration = .seconds(2),
+         negotiationTimeout: DispatchTimeInterval = .seconds(90), iceServersOverride: IceServers? = nil) {
         self.pairing = pairing
         self.settings = settings
         self.store = store
         self.sessions = HybridMirrorSessions(hasSynced: pairing.hasSynced)
         self.rendezvousRequest = rendezvousRequest
         self.fallbackDelay = fallbackDelay
+        self.negotiationTimeout = negotiationTimeout
+        self.iceServersOverride = iceServersOverride
         self.queue = DispatchQueue(label: "com.glucyscope.hybrid.\(pairing.id.uuidString.prefix(8))")
         self.statusHandler = status
         self.eventHandler = events
@@ -165,7 +170,7 @@ final class HybridMirrorConnection: MirrorConnection, @unchecked Sendable {
         if settings.useTurnForStun, let turn = settings.turn { servers.stun = (turn.host, turn.port) }
         else if !settings.stunHost.isEmpty { servers.stun = (settings.stunHost, settings.stunPort) }
         servers.turn = settings.turn
-        let agent = IceAgent(queue: queue, servers: servers)
+        let agent = IceAgent(queue: queue, servers: iceServersOverride ?? servers)
         let token = MirrorWire.randomBytes(16).map { String(format: "%02x", $0) }.joined()
         let g = Generation(number: number, token: token, agent: agent, rendezvous: rendezvous)
         generation = g
@@ -312,10 +317,12 @@ final class HybridMirrorConnection: MirrorConnection, @unchecked Sendable {
             })
         }
         g.agent.gather()
-        // A negotiation that never connects is replaced.
-        queue.asyncAfter(deadline: .now() + 90) { [weak self, weak g] in
-            guard let self, let g, self.generation === g, g.link == nil else { return }
-            self.restart(g, reason: "connection timed out", reportFailure: true)
+        // ICE nomination creates a link but isn't enough: both directions of
+        // START must complete before this generation can carry mirror data.
+        queue.asyncAfter(deadline: .now() + negotiationTimeout) { [weak self, weak g] in
+            guard let self, let g, self.generation === g, !g.startDone else { return }
+            let reason = g.link == nil ? "connection timed out" : "mirror START timed out"
+            self.restart(g, reason: reason, reportFailure: true)
         }
         return true
     }

@@ -38,8 +38,8 @@ final class LocalIceSignal {
     private var localDescription = ""
     private var localCandidates: [String] = []
     private var localGatheringDone = false
-    private var acceptedRemoteDescription = ""
-    private var remoteApplied = false
+    private var acceptedRemoteCredentials: [String]?
+    private var appliedPeerGeneration = ""
     private var pendingCandidates: [String] = []
     private var pendingDone = false
     private var seenNonces: [[UInt8]] = []
@@ -108,7 +108,7 @@ final class LocalIceSignal {
         send(.gatheringDone)
     }
 
-    func setAcceptedRemoteDescription(_ sdp: String) { acceptedRemoteDescription = sdp }
+    func setAcceptedRemoteDescription(_ sdp: String) { acceptedRemoteCredentials = Self.credentials(sdp) }
 
     func markConnected() { connected = true }
 
@@ -164,7 +164,7 @@ final class LocalIceSignal {
         }
     }
 
-    private func handle(_ packet: [UInt8]) {
+    func handle(_ packet: [UInt8]) {
         let headerLength = Self.magic.count + 16 + 2
         guard packet.count >= headerLength + 16, Array(packet.prefix(6)) == Self.magic else { return }
         let nonce = Array(packet[6..<22])
@@ -196,8 +196,17 @@ final class LocalIceSignal {
         let wasConfirmed = authenticatedPeer
         if echoMatches { authenticatedPeer = true }
         if peerChanged {
-            if side { onPeerGenerationChanged?() } else { sendSnapshot(echo: peerGen, kind: .handshake) }
-            return
+            if side {
+                // A LAN token isn't bound to the credentials of an offer we
+                // accepted via rendezvous. Even on LAN, discovery packets can
+                // race SDP delivery. Only a different authenticated offer
+                // below supersedes the active ICE generation.
+                pendingCandidates.removeAll()
+                pendingDone = false
+            } else {
+                sendSnapshot(echo: peerGen, kind: .handshake)
+                return
+            }
         }
 
         switch type {
@@ -216,22 +225,27 @@ final class LocalIceSignal {
         guard echoMatches else { return }
         switch type {
         case .description:
-            if side, let accepted = Self.credentials(acceptedRemoteDescription), let incoming = Self.credentials(data),
-               accepted != incoming {
+            let incoming = Self.credentials(data)
+            if side, let accepted = acceptedRemoteCredentials, let incoming, accepted != incoming {
                 onPeerGenerationChanged?()
                 return
             }
-            if !remoteApplied, onDescription?(data) == true {
-                remoteApplied = true
+            guard appliedPeerGeneration != peerGen else { return }
+            // A LAN winner may resume its trickle stream if a different
+            // token proves it still owns the same ICE credentials. A
+            // rendezvous winner must never start consuming LAN trickle.
+            let sameLANOffer = !appliedPeerGeneration.isEmpty && incoming != nil && incoming == acceptedRemoteCredentials
+            if sameLANOffer || onDescription?(data) == true {
+                appliedPeerGeneration = peerGen
                 pendingCandidates.forEach { onCandidate?($0) }
                 pendingCandidates.removeAll()
                 if pendingDone { onGatheringDone?() }
             }
         case .candidate:
-            if remoteApplied { onCandidate?(data) }
+            if appliedPeerGeneration == peerGen { onCandidate?(data) }
             else if !pendingCandidates.contains(data) { pendingCandidates.append(data) }
         case .gatheringDone:
-            if remoteApplied { onGatheringDone?() } else { pendingDone = true }
+            if appliedPeerGeneration == peerGen { onGatheringDone?() } else { pendingDone = true }
         default:
             break
         }
