@@ -17,6 +17,7 @@ struct RendezvousClient: Sendable {
     let verifyCertificate: Bool
     let label: String
     let side: Bool
+    var requestOverride: (@Sendable (_ host: String, _ method: String, _ path: String, _ body: [UInt8]) async -> Response?)? = nil
 
     struct Response: Sendable {
         let status: Int
@@ -86,6 +87,7 @@ struct RendezvousClient: Sendable {
     // MARK: HTTP over TLS
 
     func request(_ method: String, _ path: String, body: [UInt8], timeout: TimeInterval) async -> Response? {
+        if let requestOverride { return await requestOverride(host, method, path, body) }
         let tls = NWProtocolTLS.Options()
         sec_protocol_options_set_tls_server_name(tls.securityProtocolOptions, host)
         if !verifyCertificate {

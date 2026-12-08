@@ -59,6 +59,10 @@ final class HybridMirrorConnection: MirrorConnection, @unchecked Sendable {
     private let store: MirrorFileStore
     private let queue: DispatchQueue
     private let sessions: HybridMirrorSessions
+    private let rendezvousRequest: (@Sendable (String, String, String, [UInt8]) async -> RendezvousClient.Response?)?
+    private let fallbackDelay: Duration
+    private let negotiationTimeout: DispatchTimeInterval
+    private let iceServersOverride: IceServers?
     private let log = Logger(subsystem: "com.glucyscope.app", category: "hybrid")
     private let statusHandler: @Sendable (MirrorLinkStatus) -> Void
     private let eventHandler: @Sendable (MirrorEvent) async -> Void
@@ -73,7 +77,10 @@ final class HybridMirrorConnection: MirrorConnection, @unchecked Sendable {
         let token: String
         let agent: IceAgent
         var local: LocalIceSignal?
-        var rendezvous: RendezvousClient
+        let primaryRendezvous: RendezvousClient
+        // Every operation after accepting a WAN offer must stay on the
+        // service that owns that offer, not just the hash-selected primary.
+        var activeRendezvous: RendezvousClient?
         var remoteSet = false
         var remoteWasLocal = false
         var cancelled = false
@@ -89,17 +96,24 @@ final class HybridMirrorConnection: MirrorConnection, @unchecked Sendable {
             self.number = number
             self.token = token
             self.agent = agent
-            self.rendezvous = rendezvous
+            self.primaryRendezvous = rendezvous
         }
     }
 
     init(pairing: MirrorPairing, settings: HybridNetworkSettings, store: MirrorFileStore,
          status: @escaping @Sendable (MirrorLinkStatus) -> Void,
-         events: @escaping @Sendable (MirrorEvent) async -> Void) {
+         events: @escaping @Sendable (MirrorEvent) async -> Void,
+         rendezvousRequest: (@Sendable (String, String, String, [UInt8]) async -> RendezvousClient.Response?)? = nil,
+         fallbackDelay: Duration = .seconds(2),
+         negotiationTimeout: DispatchTimeInterval = .seconds(90), iceServersOverride: IceServers? = nil) {
         self.pairing = pairing
         self.settings = settings
         self.store = store
         self.sessions = HybridMirrorSessions(hasSynced: pairing.hasSynced)
+        self.rendezvousRequest = rendezvousRequest
+        self.fallbackDelay = fallbackDelay
+        self.negotiationTimeout = negotiationTimeout
+        self.iceServersOverride = iceServersOverride
         self.queue = DispatchQueue(label: "com.glucyscope.hybrid.\(pairing.id.uuidString.prefix(8))")
         self.statusHandler = status
         self.eventHandler = events
@@ -145,20 +159,23 @@ final class HybridMirrorConnection: MirrorConnection, @unchecked Sendable {
         }
         generationCounter += 1
         let number = generationCounter
-        let host = settings.rendezvousHost.isEmpty ? MirrorPairing.defaultRendezvousHost(for: pairing.iceLabel) : settings.rendezvousHost
-        let rendezvous = RendezvousClient(host: host, port: settings.rendezvousPort,
-                                          verifyCertificate: settings.verifyRendezvousCertificate,
-                                          label: pairing.iceLabel, side: pairing.side)
+        let hosts = MirrorPairing.rendezvousHosts(for: pairing.iceLabel, customHost: settings.rendezvousHost)
+        let endpoints = hosts.map { host in
+            RendezvousClient(host: host, port: settings.rendezvousPort,
+                             verifyCertificate: settings.rendezvousHost.isEmpty || settings.verifyRendezvousCertificate,
+                             label: pairing.iceLabel, side: pairing.side, requestOverride: rendezvousRequest)
+        }
+        let rendezvous = endpoints[0]
         var servers = IceServers()
         if settings.useTurnForStun, let turn = settings.turn { servers.stun = (turn.host, turn.port) }
         else if !settings.stunHost.isEmpty { servers.stun = (settings.stunHost, settings.stunPort) }
         servers.turn = settings.turn
-        let agent = IceAgent(queue: queue, servers: servers)
+        let agent = IceAgent(queue: queue, servers: iceServersOverride ?? servers)
         let token = MirrorWire.randomBytes(16).map { String(format: "%02x", $0) }.joined()
         let g = Generation(number: number, token: token, agent: agent, rendezvous: rendezvous)
         generation = g
         statusHandler(.waitingForPhone)
-        log.info("Hybrid generation \(number) rendezvous \(host, privacy: .public)")
+        log.info("Hybrid generation \(number) rendezvous \(rendezvous.host, privacy: .public)")
 
         agent.onStateChange = { [weak self, weak g] state in
             guard let self, let g, self.generation === g else { return }
@@ -182,7 +199,7 @@ final class HybridMirrorConnection: MirrorConnection, @unchecked Sendable {
             let local = LocalIceSignal(label: pairing.iceLabel, side: pairing.side, key: key, generation: token, queue: queue)
             local.onDescription = { [weak self, weak g] sdp in
                 guard let self, let g else { return false }
-                return self.applyRemote(g, sdp, fromLAN: true)
+                return self.applyRemote(g, sdp, via: nil)
             }
             local.onCandidate = { [weak g] line in
                 guard let g, g.remoteWasLocal else { return }
@@ -199,25 +216,33 @@ final class HybridMirrorConnection: MirrorConnection, @unchecked Sendable {
             if local.start() { g.local = local }
         }
 
-        // Offer from the rendezvous server (side 1 waits: waitonDescription).
-        g.tasks.append(Task { [weak self, weak g] in
-            while let self, let g, self.isActive(g), !g.remoteSet, !g.rendezvousCancelled {
-                if let sdp = await g.rendezvous.getDescription() {
-                    let applied = await self.onQueue { self.applyRemote(g, sdp, fromLAN: false) }
-                    if applied { break }
-                    try? await Task.sleep(nanoseconds: 1_000_000_000)
-                } else {
-                    try? await Task.sleep(nanoseconds: 5_000_000_000)
+        // Try the same two public services as Android. Give the primary a
+        // head start, but don't wait indefinitely when the phone used its
+        // alternate. The serial queue claims at most one offer per generation.
+        for (index, endpoint) in endpoints.enumerated() {
+            let delay = fallbackDelay
+            g.tasks.append(Task { [weak self, weak g] in
+                if index > 0 { try? await Task.sleep(for: delay) }
+                while !Task.isCancelled, let self, let g {
+                    let awaiting = await self.onQueue {
+                        self.generation === g && self.isActive(g) && !g.remoteSet
+                    }
+                    guard awaiting, !Task.isCancelled else { return }
+                    if let sdp = await endpoint.getDescription() {
+                        let claimed = await self.onQueue { self.applyRemote(g, sdp, via: endpoint) }
+                        if claimed { return }
+                    }
+                    try? await Task.sleep(for: .seconds(5))
                 }
-            }
-        })
+            })
+        }
 
         // Peer generation watch (side 1: watchPeerGeneration).
         g.tasks.append(Task { [weak self, weak g] in
             var observed: String?
             var delay: UInt64 = 2
             while let self, let g, self.isActive(g) {
-                switch await g.rendezvous.watchGeneration(local: g.token, observedPeer: observed) {
+                switch await g.primaryRendezvous.watchGeneration(local: g.token, observedPeer: observed) {
                 case .unsupported:
                     return
                 case .error:
@@ -238,10 +263,15 @@ final class HybridMirrorConnection: MirrorConnection, @unchecked Sendable {
     }
 
     /// applyRemoteDescription + putDescription + candidate reader + gathering.
-    private func applyRemote(_ g: Generation, _ sdp: String, fromLAN: Bool) -> Bool {
-        guard isActive(g), !g.remoteSet, g.agent.setRemoteDescription(sdp) else { return false }
+    private func applyRemote(_ g: Generation, _ sdp: String, via rendezvous: RendezvousClient?) -> Bool {
+        guard generation === g, isActive(g), !g.remoteSet, g.agent.setRemoteDescription(sdp) else { return false }
+        let fromLAN = rendezvous == nil
         g.remoteSet = true
         g.remoteWasLocal = fromLAN
+        g.activeRendezvous = rendezvous
+        if let rendezvous {
+            log.info("Hybrid generation \(g.number) accepted offer via \(rendezvous.host, privacy: .public)")
+        }
         g.local?.setAcceptedRemoteDescription(sdp)
         if fromLAN { g.rendezvousCancelled = true }
         statusHandler(.negotiating(viaLAN: fromLAN))
@@ -249,10 +279,10 @@ final class HybridMirrorConnection: MirrorConnection, @unchecked Sendable {
         let answer = g.agent.localDescription()
         if fromLAN {
             g.local?.publishDescription(answer)
-        } else {
+        } else if let rendezvous {
             g.tasks.append(Task { [weak self, weak g] in
                 while let self, let g, self.isActive(g), !g.remoteWasLocal {
-                    let status = await g.rendezvous.putDescription(answer)
+                    let status = await rendezvous.putDescription(answer)
                     if status == 200 { break }
                     if status == 400 {
                         await self.onQueue { self.restart(g, reason: "rendezvous rejected answer", reportFailure: false) }
@@ -264,7 +294,7 @@ final class HybridMirrorConnection: MirrorConnection, @unchecked Sendable {
             g.tasks.append(Task { [weak self, weak g] in
                 var errors = 0
                 while let self, let g, self.isActive(g), !g.rendezvousCancelled {
-                    switch await g.rendezvous.getCandidate() {
+                    switch await rendezvous.getCandidate() {
                     case .candidate(let line):
                         errors = 0
                         await self.onQueue { if self.isActive(g) { g.agent.addRemoteCandidate(line) } }
@@ -287,19 +317,22 @@ final class HybridMirrorConnection: MirrorConnection, @unchecked Sendable {
             })
         }
         g.agent.gather()
-        // A negotiation that never connects is replaced.
-        queue.asyncAfter(deadline: .now() + 90) { [weak self, weak g] in
-            guard let self, let g, self.generation === g, g.link == nil else { return }
-            self.restart(g, reason: "connection timed out", reportFailure: true)
+        // ICE nomination creates a link but isn't enough: both directions of
+        // START must complete before this generation can carry mirror data.
+        queue.asyncAfter(deadline: .now() + negotiationTimeout) { [weak self, weak g] in
+            guard let self, let g, self.generation === g, !g.startDone else { return }
+            let reason = g.link == nil ? "connection timed out" : "mirror START timed out"
+            self.restart(g, reason: reason, reportFailure: true)
         }
         return true
     }
 
     private func putCandidate(_ g: Generation, _ line: String) {
+        guard let rendezvous = g.activeRendezvous else { return }
         g.tasks.append(Task { [weak self, weak g] in
             for _ in 0..<20 {
                 guard let self, let g, self.isActive(g), !g.remoteWasLocal else { return }
-                let status = await g.rendezvous.putCandidate(line)
+                let status = await rendezvous.putCandidate(line)
                 if status == 200 { return }
                 if status == 400 {
                     await self.onQueue { self.restart(g, reason: "candidate rejected", reportFailure: false) }
@@ -312,12 +345,13 @@ final class HybridMirrorConnection: MirrorConnection, @unchecked Sendable {
 
     /// on_gathering_done1: /done is published once START completed.
     private func maybePutDone(_ g: Generation) {
-        guard g.gatheringDone, g.startDone, !g.doneSent, !g.remoteWasLocal else { return }
+        guard g.gatheringDone, g.startDone, !g.doneSent,
+              let rendezvous = g.activeRendezvous else { return }
         g.doneSent = true
         let sdp = g.agent.localDescription()
         g.tasks.append(Task { [weak self, weak g] in
             while let self, let g, self.isActive(g) {
-                let status = await g.rendezvous.putDone(sdp)
+                let status = await rendezvous.putDone(sdp)
                 if status == 200 || status == 400 { return }
                 try? await Task.sleep(nanoseconds: 10_000_000_000)
             }
@@ -375,8 +409,7 @@ final class HybridMirrorConnection: MirrorConnection, @unchecked Sendable {
         guard generation === g, running else { return }
         let signaling = g.remoteSet ? (g.remoteWasLocal ? "LAN" : "rendezvous") : "pending"
         log.info("Hybrid generation \(g.number) restart (\(signaling, privacy: .public) signaling): \(reason, privacy: .public)")
-        if reportFailure, !g.remoteWasLocal {
-            let rendezvous = g.rendezvous
+        if reportFailure, let rendezvous = g.activeRendezvous {
             let sdp = g.agent.localDescription()
             Task { await rendezvous.putFailure(sdp) }
         }
