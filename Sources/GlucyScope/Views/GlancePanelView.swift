@@ -90,35 +90,53 @@ struct GlancePanelView: View {
         let high = store.config.highThreshold
         let latest = store.latestEntry
         let metrics = store.latestMetrics
-        let spark = sparkValues()
+        let comparison = store.comparisonReadings
+        let comparing = !comparison.isEmpty
+        let hasPrimary = comparison.contains { $0.isPrimary == true }
+        let spark = !comparing || hasPrimary ? sparkValues() : []
 
         VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                if let latest {
-                    Text(latest.formattedValue(useMmol: useMmol))
-                        .font(.system(size: 34, weight: .semibold))
-                        .foregroundStyle(valueColor(latest, palette: palette, low: low, high: high))
-                    Text(metrics.trendArrow)
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(palette.textDim)
-                } else {
-                    Text("--")
-                        .font(.system(size: 34, weight: .semibold))
-                        .foregroundStyle(palette.textDim)
-                }
-                Spacer()
-                if let latest {
-                    let d = useMmol ? metrics.delta5mMmol : metrics.delta5mMmol * GlucoseEntry.mgdlToMmol
-                    Text(useMmol ? String(format: "%+.1f", d) : String(format: "%+.0f", d))
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(palette.textLabel)
-                        .monospacedDigit()
+            if comparing {
+                MenuSensorValues(readings: comparison, useMmol: useMmol, now: store.comparisonAsOf)
+                    .font(.system(size: 24, weight: .semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.55)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(height: 41)
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    if let latest {
+                        Text(latest.formattedValue(useMmol: useMmol))
+                            .font(.system(size: 34, weight: .semibold))
+                            .foregroundStyle(valueColor(latest, palette: palette, low: low, high: high))
+                        Text(metrics.trendArrow)
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(palette.textDim)
+                    } else {
+                        Text("--")
+                            .font(.system(size: 34, weight: .semibold))
+                            .foregroundStyle(palette.textDim)
+                    }
+                    Spacer()
+                    if let latest {
+                        let d = useMmol ? metrics.delta5mMmol : metrics.delta5mMmol * GlucoseEntry.mgdlToMmol
+                        Text(useMmol ? String(format: "%+.1f", d) : String(format: "%+.0f", d))
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(palette.textLabel)
+                            .monospacedDigit()
+                    }
                 }
             }
             Sparkline(valuesMgdl: spark, useMmol: useMmol, color: palette.line)
                 .frame(height: 46)
             HStack(spacing: 6) {
-                if let latest {
+                if comparing {
+                    if hasPrimary {
+                        Text("Primary sensor trend")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(palette.textLabel)
+                    }
+                } else if latest != nil {
                     Text(metrics.trendName)
                         .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(palette.textLabel)

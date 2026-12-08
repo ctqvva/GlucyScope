@@ -18,7 +18,11 @@ struct MenuSensorValues: View {
 
     private func readout(_ reading: GlanceSnapshot.SensorReading) -> String {
         let value = reading.latest?.formattedValue(useMmol: useMmol) ?? "–"
-        guard !reading.isStale(at: now), let arrow = reading.latest?.arrow, !arrow.isEmpty else { return value }
+        return Self.inlineReadout(value, arrow: reading.isStale(at: now) ? nil : reading.latest?.arrow)
+    }
+
+    static func inlineReadout(_ value: String, arrow: String?) -> String {
+        guard let arrow, !arrow.isEmpty else { return value }
         return "\(value) \(arrow)"
     }
 
