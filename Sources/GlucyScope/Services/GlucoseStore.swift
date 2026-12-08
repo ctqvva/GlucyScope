@@ -15,6 +15,7 @@ public final class GlucoseStore {
     private var mirrorEntries: [GlucoseEntry]?
     private var mirrorSensorID: String?
     private(set) var comparisonReadings: [GlanceSnapshot.SensorReading] = []
+    private(set) var comparisonAsOf = Date()
     public var config: AppConfiguration {
         didSet { ConfigurationStore.save(config) }
     }
@@ -226,8 +227,7 @@ public final class GlucoseStore {
     /// so switching sensors never mixes trends or overwrites that cache.
     func applyMirrorSeries(_ series: [GlucoseEntry], sensorID: String, comparison: [GlanceSnapshot.SensorReading]) {
         guard !series.isEmpty else { return }
-        let comparisonChanged = comparisonReadings != comparison
-        comparisonReadings = comparison
+        let comparisonChanged = updateComparison(comparison)
         let previousLatest = entries.last?.date
         let changedSensor = mirrorSensorID != sensorID
         let pruned = storage.prune(series, retentionDays: config.sanitizedRetentionDays)
@@ -254,8 +254,7 @@ public final class GlucoseStore {
 
     /// Drop only the presentation buffer. The Clone and HTTP histories stay on disk.
     func withdrawMirrorSeries(comparison: [GlanceSnapshot.SensorReading] = []) {
-        let comparisonChanged = comparisonReadings != comparison
-        comparisonReadings = comparison
+        let comparisonChanged = updateComparison(comparison)
         guard mirrorEntries != nil else {
             if comparisonChanged { publishGlanceSnapshot() }
             return
@@ -265,6 +264,18 @@ public final class GlucoseStore {
         activeSource = cachedEntries.isEmpty ? .none : .cache
         highlightedEntryID = nil
         publishGlanceSnapshot(force: true)
+    }
+
+    /// The mirror controller reloads at each freshness boundary, even if
+    /// packets stop. Do not put an independent clock in the native label.
+    private func updateComparison(_ readings: [GlanceSnapshot.SensorReading]) -> Bool {
+        let now = Date()
+        let changed = readings != comparisonReadings
+        if changed || readings.contains(where: { $0.isStale(at: comparisonAsOf) != $0.isStale(at: now) }) {
+            comparisonAsOf = now
+        }
+        if changed { comparisonReadings = readings }
+        return changed
     }
 
     // MARK: Widgets

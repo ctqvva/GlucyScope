@@ -9,16 +9,14 @@ import SwiftUI
 struct MenuBarLabelView: View {
     @Environment(GlucoseStore.self) private var store
     @Environment(\.colorScheme) private var colorScheme
-    @State private var staleTickOrigin = Date()
 
     var body: some View {
         let palette = Palette.current(colorScheme)
         let useMmol = store.config.useMmol
         if !store.comparisonReadings.isEmpty {
-            TimelineView(.periodic(from: staleTickOrigin, by: 30)) { context in
-                MenuSensorValues(readings: store.comparisonReadings, useMmol: useMmol, now: context.date,
-                                 low: store.config.lowThreshold, high: store.config.highThreshold, palette: palette)
-            }
+            // MenuBarExtra's native button may enter a resize loop if its
+            // label hosts a TimelineView or styled text. Keep this plain.
+            MenuSensorValues(readings: store.comparisonReadings, useMmol: useMmol, now: store.comparisonAsOf)
         } else if let latest = store.latestEntry {
             let m = store.latestMetrics
             let stale = store.isStale
@@ -63,45 +61,16 @@ struct MenuSensorValues: View {
     let readings: [GlanceSnapshot.SensorReading]
     let useMmol: Bool
     let now: Date
-    let low: Double
-    let high: Double
-    let palette: Palette
-
     var body: some View {
-        // The native MenuBarExtra measures one Text, just like single-sensor
-        // mode. Adding a sensor changes its content rather than adding views
-        // to an already-open status item's label.
         Text(statusText)
-            .font(ThemeFont.mono(13, weight: .semibold))
             .monospacedDigit()
-            .help(accessibilitySummary)
             .accessibilityLabel(accessibilitySummary)
     }
 
-    var statusText: AttributedString {
-        var label = AttributedString()
-        for reading in readings {
-            if !label.characters.isEmpty {
-                var separator = AttributedString(" · ")
-                separator.foregroundColor = palette.textLabel
-                label += separator
-            }
-            let stale = reading.isStale(at: now)
-            var value = AttributedString(readout(reading))
-            if stale {
-                value.foregroundColor = palette.textDim
-            } else if let latest = reading.latest {
-                let mmol = latest.sgv / GlucoseEntry.mgdlToMmol
-                value.foregroundColor = mmol < low ? palette.low : mmol > high ? palette.high : palette.textMain
-            }
-            label += value
-            if stale {
-                var marker = AttributedString(" ◷")
-                marker.foregroundColor = .orange
-                label += marker
-            }
-        }
-        return label
+    var statusText: String {
+        readings.map { reading in
+            readout(reading) + (reading.isStale(at: now) ? " ◷" : "")
+        }.joined(separator: " · ")
     }
 
     private func readout(_ reading: GlanceSnapshot.SensorReading) -> String {

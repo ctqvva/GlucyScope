@@ -68,14 +68,12 @@ final class MultiSensorGlanceTests: XCTestCase {
         let fresh = reading("AiDEX", mgdl: 105, age: 30, now: now)
         let stale = reading("iCan", mgdl: 155, age: 610, now: now)
         func width(_ readings: [GlanceSnapshot.SensorReading]) throws -> Int {
-            let renderer = ImageRenderer(content: MenuSensorValues(readings: readings, useMmol: false, now: now,
-                                                                   low: 3.4, high: 8.9, palette: .dark))
+            let renderer = ImageRenderer(content: MenuSensorValues(readings: readings, useMmol: false, now: now))
             renderer.scale = 2
             return try XCTUnwrap(renderer.cgImage).width
         }
-        let dual = MenuSensorValues(readings: [fresh, stale], useMmol: false, now: now,
-                                    low: 3.4, high: 8.9, palette: .dark)
-        XCTAssertEqual(String(dual.statusText.characters), "105 → · 155 ◷")
+        let dual = MenuSensorValues(readings: [fresh, stale], useMmol: false, now: now)
+        XCTAssertEqual(dual.statusText, "105 → · 155 ◷")
         XCTAssertGreaterThan(try width([fresh, stale]), try width([fresh]) + 25)
     }
 
