@@ -98,11 +98,16 @@ struct MirrorSettingsSections: View {
 
     private var sensorSection: some View {
         Section {
-            Picker("Sensor", selection: Binding(
-                get: { mirror.selectedSensor?.name ?? "" },
-                set: { mirror.selectedSensorName = $0 })) {
-                ForEach(mirror.sensors.reversed()) { sensor in
-                    Text(sensorLabel(sensor)).tag(sensor.name)
+            if !mirror.selectableSensors.isEmpty {
+                ForEach(mirror.selectableSensors) { sensor in
+                    Toggle(mirror.sensorLabel(sensor), isOn: Binding(
+                        get: { mirror.isChecked(sensor) },
+                        set: { _ in mirror.toggleSensor(sensor) }
+                    ))
+                    .toggleStyle(.checkbox)
+                }
+                if !mirror.sensorSelection.isAutomatic {
+                    Button("Use automatic sensor") { mirror.useAutomaticSensor() }
                 }
             }
             Picker("Value", selection: $mirror.lane) {
@@ -120,13 +125,6 @@ struct MirrorSettingsSections: View {
             Text("“Same as phone” follows the sensor's JugglucoNG view mode (Auto or Raw) and applies its fingerstick calibration exactly like the phone.")
                 .font(ThemeFont.ui(10))
         }
-    }
-
-    private func sensorLabel(_ s: MirrorSensor) -> String {
-        var label = "\(s.displayName) · \(s.family)"
-        if s.isCurrent { label += " · current" }
-        if s.finished { label += " · ended" }
-        return label
     }
 
     private func viewModeName(_ mode: Int) -> String {
@@ -211,18 +209,44 @@ struct MirrorSettingsSections: View {
 struct MirrorSensorMenu: View {
     @State private var mirror = MirrorController.shared
 
+    private var sensorMenuTitle: String {
+        if let history = mirror.historySensor { return mirror.sensorDisplayName(history) }
+        let count = mirror.selectableSensors.filter { mirror.isChecked($0) }.count
+        if count > 1 { return "\(count) sensors" }
+        return mirror.selectedSensor.map { mirror.sensorDisplayName($0) } ?? "Sensor"
+    }
+
     var body: some View {
         if !mirror.sensors.isEmpty {
             Menu {
-                Section("Sensor") {
-                    ForEach(mirror.sensors.reversed()) { sensor in
-                        Button {
-                            mirror.selectedSensorName = sensor.name
-                        } label: {
-                            if sensor.name == mirror.selectedSensor?.name {
-                                Label("\(sensor.displayName) · \(sensor.family)", systemImage: "checkmark")
-                            } else {
-                                Text("\(sensor.displayName) · \(sensor.family)\(sensor.finished ? " · ended" : "")")
+                Section("Live sensors") {
+                    Button {
+                        mirror.useAutomaticSensor()
+                    } label: {
+                        if mirror.sensorSelection.isAutomatic {
+                            Label("Automatic", systemImage: "checkmark")
+                        } else {
+                            Text("Automatic")
+                        }
+                    }
+                    ForEach(mirror.selectableSensors) { sensor in
+                        Toggle(mirror.sensorLabel(sensor), isOn: Binding(
+                            get: { mirror.isChecked(sensor) },
+                            set: { _ in mirror.toggleSensor(sensor) }
+                        ))
+                    }
+                }
+                if !mirror.historySensors.isEmpty {
+                    Section("Chart history only") {
+                        ForEach(mirror.historySensors) { sensor in
+                            Button {
+                                mirror.chooseHistorySensor(sensor.name)
+                            } label: {
+                                if sensor.name == mirror.historySensorName {
+                                    Label(mirror.sensorLabel(sensor), systemImage: "checkmark")
+                                } else {
+                                    Text(mirror.sensorLabel(sensor))
+                                }
                             }
                         }
                     }
@@ -237,7 +261,8 @@ struct MirrorSensorMenu: View {
                     }
                 }
             } label: {
-                Label(mirror.selectedSensor?.displayName ?? "Sensor", systemImage: "sensor.tag.radiowaves.forward")
+                Label(sensorMenuTitle,
+                      systemImage: mirror.historySensor == nil ? "sensor.tag.radiowaves.forward" : "clock")
             }
             .menuStyle(.borderlessButton)
             .fixedSize()

@@ -35,6 +35,29 @@ public struct GlanceSnapshot: Codable, Sendable, Hashable {
         }
     }
 
+    public struct SensorReading: Codable, Sendable, Hashable, Identifiable {
+        public let id: String
+        public let label: String
+        public let family: String
+        public let latest: Latest?
+        public let ended: Bool
+        public var isPrimary: Bool? = nil
+
+        public func isStale(at date: Date) -> Bool {
+            guard let latest else { return true }
+            let age = date.timeIntervalSince(latest.timestamp)
+            return ended || age >= GlanceSnapshot.staleInterval || age < -60
+        }
+
+        public var staleAt: Date? {
+            ended ? nil : latest?.timestamp.addingTimeInterval(GlanceSnapshot.staleInterval)
+        }
+
+        public var statusLabel: String { ended ? "Ended" : latest == nil ? "No reading" : "Stale" }
+    }
+
+    public static let staleInterval: TimeInterval = 10 * 60
+
     public struct Stats: Codable, Sendable, Hashable {
         public var tirInPercent: Double
         public var eA1C: Double
@@ -55,6 +78,8 @@ public struct GlanceSnapshot: Codable, Sendable, Hashable {
     public var stats: Stats?
     public var sparkMgdl: [Double]      // ascending, ≤64 points, ~6h window
     public var historyCount: Int
+    /// Optional for compatibility with snapshots written by earlier app builds.
+    public var sensorReadings: [SensorReading]?
 
     public init(
         generatedAt: Int64,
@@ -64,7 +89,8 @@ public struct GlanceSnapshot: Codable, Sendable, Hashable {
         highMgdl: Double,
         stats: Stats?,
         sparkMgdl: [Double],
-        historyCount: Int
+        historyCount: Int,
+        sensorReadings: [SensorReading]? = nil
     ) {
         self.generatedAt = generatedAt
         self.latest = latest
@@ -74,6 +100,15 @@ public struct GlanceSnapshot: Codable, Sendable, Hashable {
         self.stats = stats
         self.sparkMgdl = sparkMgdl
         self.historyCount = historyCount
+        self.sensorReadings = sensorReadings
+    }
+
+    public func timelineDates(from now: Date) -> [Date] {
+        let slots = (0..<8).map { now.addingTimeInterval(Double($0) * 15 * 60) }
+        let transitions = (sensorReadings ?? []).compactMap(\.staleAt)
+            + [latest?.timestamp.addingTimeInterval(Self.staleInterval)].compactMap { $0 }
+        let last = slots.last ?? now
+        return Set(slots + transitions.filter { $0 > now && $0 < last }).sorted()
     }
 
     public func valueColor(sgv: Double) -> GlanceTone {
@@ -87,19 +122,11 @@ public struct GlanceSnapshot: Codable, Sendable, Hashable {
         useMmol: Bool,
         lowMmol: Double,
         highMmol: Double,
-        metrics: VelocityMetrics? = nil
+        metrics: VelocityMetrics? = nil,
+        sensorReadings: [SensorReading] = []
     ) -> GlanceSnapshot {
         let now = Int64(Date().timeIntervalSince1970 * 1000.0)
-        let m = metrics ?? VelocityMetrics.latest(in: entries)
-        let latest = entries.last.map { e in
-            Latest(
-                date: e.date,
-                sgv: e.sgv,
-                arrow: m.trendArrow,
-                trendName: m.trendName,
-                delta5mMgdl: m.delta5mMmol * GlucoseEntry.mgdlToMmol
-            )
-        }
+        let latest = Self.latest(in: entries, metrics: metrics)
         let cutoff = now - 6 * 3600 * 1000
         let spark = Downsampler.lttb(entries.filter { $0.date >= cutoff }, threshold: 64).map(\.sgv)
         let stats: Stats? = {
@@ -115,8 +142,16 @@ public struct GlanceSnapshot: Codable, Sendable, Hashable {
             highMgdl: highMmol * GlucoseEntry.mgdlToMmol,
             stats: stats,
             sparkMgdl: spark,
-            historyCount: entries.count
+            historyCount: entries.count,
+            sensorReadings: sensorReadings.isEmpty ? nil : sensorReadings
         )
+    }
+
+    public static func latest(in entries: [GlucoseEntry], metrics: VelocityMetrics? = nil) -> Latest? {
+        guard let entry = entries.last else { return nil }
+        let m = metrics ?? VelocityMetrics.latest(in: entries)
+        return Latest(date: entry.date, sgv: entry.sgv, arrow: m.trendArrow, trendName: m.trendName,
+                      delta5mMgdl: m.delta5mMmol * GlucoseEntry.mgdlToMmol)
     }
 
     /// Gallery/placeholder payload (never empty, never stale-looking).

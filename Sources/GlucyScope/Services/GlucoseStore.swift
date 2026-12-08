@@ -10,7 +10,12 @@ import WidgetKit
 public final class GlucoseStore {
     public static let shared = GlucoseStore()
 
-    public var entries: [GlucoseEntry] = []
+    public var entries: [GlucoseEntry] { mirrorEntries ?? cachedEntries }
+    private var cachedEntries: [GlucoseEntry] = []
+    private var mirrorEntries: [GlucoseEntry]?
+    private var mirrorSensorID: String?
+    private(set) var comparisonReadings: [GlanceSnapshot.SensorReading] = []
+    private(set) var comparisonAsOf = Date()
     public var config: AppConfiguration {
         didSet { ConfigurationStore.save(config) }
     }
@@ -27,10 +32,11 @@ public final class GlucoseStore {
     private var pollTask: Task<Void, Never>?
     private var didColdStart = false
     private var lastWidgetReloadKey: Int64?
+    private var lastWidgetSensorReadings: [GlanceSnapshot.SensorReading] = []
 
     private init() {
         self.config = ConfigurationStore.load()
-        self.entries = storage.loadEntries()
+        self.cachedEntries = storage.loadEntries()
         if !entries.isEmpty { activeSource = .cache }
         publishGlanceSnapshot()
     }
@@ -117,7 +123,7 @@ public final class GlucoseStore {
         isLoading = true
         defer { isLoading = false }
 
-        let count = client.dynamicCount(existing: entries)
+        let count = client.dynamicCount(existing: cachedEntries)
         let result = await client.fetchWithFailover(
             count: count,
             primaryBase: config.primaryEndpoint,
@@ -125,9 +131,11 @@ public final class GlucoseStore {
             fallbackBase: config.effectiveFallbackURL,
             fallbackMode: config.fallbackMode
         )
+        // An in-flight HTTP poll may finish after a live mirror took over.
+        if MirrorController.shared.isProvidingData { return }
         if !result.entries.isEmpty {
-            entries = storage.mergeAndSave(
-                current: entries,
+            cachedEntries = storage.mergeAndSave(
+                current: cachedEntries,
                 incoming: result.entries,
                 retentionDays: config.sanitizedRetentionDays
             )
@@ -160,11 +168,14 @@ public final class GlucoseStore {
             fallbackMode: config.fallbackMode
         )
         if !result.entries.isEmpty {
-            entries = storage.mergeAndSave(
-                current: entries,
+            cachedEntries = storage.mergeAndSave(
+                current: cachedEntries,
                 incoming: result.entries,
                 retentionDays: config.sanitizedRetentionDays
             )
+            // Full backfill is still saved as HTTP history; it must not
+            // replace the live sensor, even when requested in Workbench.
+            guard mirrorEntries == nil else { return }
             activeSource = result.source
             lastFetchDate = Date()
             lastError = nil
@@ -184,14 +195,14 @@ public final class GlucoseStore {
         do {
             let data = try Data(contentsOf: url)
             let incoming = try JSONDecoder().decode([GlucoseEntry].self, from: data)
-            let before = entries.count
-            entries = storage.mergeAndSave(
-                current: entries,
+            let before = cachedEntries.count
+            cachedEntries = storage.mergeAndSave(
+                current: cachedEntries,
                 incoming: incoming,
                 retentionDays: config.sanitizedRetentionDays
             )
             publishGlanceSnapshot()
-            return entries.count - before
+            return cachedEntries.count - before
         } catch {
             lastError = "Import failed: \(error.localizedDescription)"
             return 0
@@ -202,33 +213,69 @@ public final class GlucoseStore {
         ConfigurationStore.save(config)
         publishGlanceSnapshot(force: true)
         // Re-prune on retention change.
-        entries = storage.prune(entries, retentionDays: config.sanitizedRetentionDays)
-        storage.saveEntries(entries, retentionDays: config.sanitizedRetentionDays)
+        cachedEntries = storage.prune(cachedEntries, retentionDays: config.sanitizedRetentionDays)
+        storage.saveEntries(cachedEntries, retentionDays: config.sanitizedRetentionDays)
+        if let mirrorEntries {
+            self.mirrorEntries = storage.prune(mirrorEntries, retentionDays: config.sanitizedRetentionDays)
+        }
     }
 
     // MARK: JugglucoNG mirror
 
-    /// Replaces everything from the series' first reading on with the series
-    /// (the mirror holds the sensor's full 1-minute history and is
-    /// authoritative); older cached readings are kept.
-    public func applyMirrorSeries(_ series: [GlucoseEntry]) {
-        guard let first = series.first else { return }
+    /// The mirror already persists its per-sensor history in the Clone store.
+    /// Keep the selected live series separate from imported and HTTP history
+    /// so switching sensors never mixes trends or overwrites that cache.
+    func applyMirrorSeries(_ series: [GlucoseEntry], sensorID: String, comparison: [GlanceSnapshot.SensorReading]) {
+        guard !series.isEmpty else { return }
+        let comparisonChanged = updateComparison(comparison)
         let previousLatest = entries.last?.date
-        let older = entries.filter { $0.date < first.date - 30_000 }
-        entries = storage.prune(older + series, retentionDays: config.sanitizedRetentionDays)
-        _ = storage.saveEntries(entries, retentionDays: config.sanitizedRetentionDays)
+        let changedSensor = mirrorSensorID != sensorID
+        let pruned = storage.prune(series, retentionDays: config.sanitizedRetentionDays)
+        guard changedSensor || mirrorEntries != pruned else {
+            if comparisonChanged { publishGlanceSnapshot() }
+            return
+        }
+        mirrorSensorID = sensorID
+        mirrorEntries = pruned
         activeSource = .mirror
+        if changedSensor { highlightedEntryID = nil }
         lastFetchDate = Date()
         lastError = nil
-        publishGlanceSnapshot()
-        if entries.last?.date != previousLatest {
+        publishGlanceSnapshot(force: changedSensor)
+        if let latest = entries.last, previousLatest.map({ latest.date > $0 }) ?? true {
             AlertEngine.shared.evaluate(
-                latest: entries.last,
+                latest: latest,
                 metrics: latestMetrics,
                 minutesStale: minutesSinceLastReading,
                 config: config
             )
         }
+    }
+
+    /// Drop only the presentation buffer. The Clone and HTTP histories stay on disk.
+    func withdrawMirrorSeries(comparison: [GlanceSnapshot.SensorReading] = []) {
+        let comparisonChanged = updateComparison(comparison)
+        guard mirrorEntries != nil else {
+            if comparisonChanged { publishGlanceSnapshot() }
+            return
+        }
+        mirrorSensorID = nil
+        mirrorEntries = nil
+        activeSource = cachedEntries.isEmpty ? .none : .cache
+        highlightedEntryID = nil
+        publishGlanceSnapshot(force: true)
+    }
+
+    /// The mirror controller reloads at each freshness boundary, even if
+    /// packets stop. Do not put an independent clock in the native label.
+    private func updateComparison(_ readings: [GlanceSnapshot.SensorReading]) -> Bool {
+        let now = Date()
+        let changed = readings != comparisonReadings
+        if changed || readings.contains(where: { $0.isStale(at: comparisonAsOf) != $0.isStale(at: now) }) {
+            comparisonAsOf = now
+        }
+        if changed { comparisonReadings = readings }
+        return changed
     }
 
     // MARK: Widgets
@@ -244,11 +291,13 @@ public final class GlucoseStore {
             useMmol: config.useMmol,
             lowMmol: config.lowThreshold,
             highMmol: config.highThreshold,
-            metrics: latestMetrics
+            metrics: latestMetrics,
+            sensorReadings: comparisonReadings
         ))
         let key = entries.last?.date
-        if force || key != lastWidgetReloadKey {
+        if force || key != lastWidgetReloadKey || comparisonReadings != lastWidgetSensorReadings {
             lastWidgetReloadKey = key
+            lastWidgetSensorReadings = comparisonReadings
             WidgetCenter.shared.reloadAllTimelines()
         }
     }

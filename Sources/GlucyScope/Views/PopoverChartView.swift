@@ -6,18 +6,24 @@ import Observation
 // MARK: - PopoverZoomState (manual viewport for trackpad gestures)
 //
 // Pinch / ⌘-scroll zooms the time axis around the cursor, plain two-finger
-// scroll pans, ⇧-scroll pans Y. nil xRange = auto-follow (live behavior).
-// Driven by an NSEvent local monitor (trackpad scroll/pinch never reach
-// SwiftUI gestures), gated on the chart-hover flag so the stream list keeps
-// its own scrolling.
+// scroll pans, ⇧-scroll pans Y. A live viewport can keep a custom span.
+// AppKit routes trackpad gestures through the chart's current window.
 
 @Observable
 final class PopoverZoomState {
-    var xRange: ClosedRange<Date>?
+    private var manualRange: ClosedRange<Date>?
+    private var liveSpan: TimeInterval?
+    var isFollowingLive: Bool { manualRange == nil }
+    var xRange: ClosedRange<Date>? { range(following: autoRange) }
+
+    func range(following liveRange: ClosedRange<Date>) -> ClosedRange<Date>? {
+        if let manualRange { return manualRange }
+        guard let liveSpan else { return nil }
+        return liveRange.upperBound.addingTimeInterval(-liveSpan)...liveRange.upperBound
+    }
     /// Vertical offset as a fraction of the Y span (±1 max). Fractional so
     /// no data-span state is needed to clamp it.
     var yShiftFrac: Double = 0
-    var isHovered = false
     var hoverDate: Date?
     // Geometry snapshot refreshed from effect-time callbacks only — never
     // during body evaluation (mid-render writes can freeze view updates).
@@ -32,8 +38,15 @@ final class PopoverZoomState {
     var plotSize: CGSize = .zero
 
     func reset() {
-        xRange = nil
+        manualRange = nil
+        liveSpan = nil
         yShiftFrac = 0
+    }
+
+    func returnToLive() {
+        guard let manualRange else { return }
+        liveSpan = manualRange.upperBound.timeIntervalSince(manualRange.lowerBound)
+        self.manualRange = nil
     }
 
     func snapshot(auto: ClosedRange<Date>, fullFirst: Date, fullLast: Date, futureBound: Date) {
@@ -83,14 +96,14 @@ final class PopoverZoomState {
         let newLen = min(fullSpan, max(300, len / factor))
         let a = anchor ?? base.lowerBound.addingTimeInterval(len / 2)
         let f = min(1, max(0, a.timeIntervalSince(base.lowerBound) / len))
-        xRange = clamped(a.addingTimeInterval(-f * newLen), length: newLen)
+        manualRange = clamped(a.addingTimeInterval(-f * newLen), length: newLen)
     }
 
     func panX(bySeconds s: Double) {
         guard s.isFinite, s != 0 else { return }
         let base = xRange ?? autoRange
         let len = max(60, base.upperBound.timeIntervalSince(base.lowerBound))
-        xRange = clamped(base.lowerBound.addingTimeInterval(s), length: len)
+        manualRange = clamped(base.lowerBound.addingTimeInterval(s), length: len)
     }
 }
 
@@ -100,12 +113,12 @@ struct PopoverChartView: View {
     @Environment(GlucoseStore.self) private var store
     @Environment(\.colorScheme) private var colorScheme
 
+    @State private var mirror = MirrorController.shared
     @State private var hoverDate: Date?
     @State private var dragStart: Date?
     @State private var dragEnd: Date?
     @State private var isDragging = false
     @State private var zoom = PopoverZoomState()
-    @State private var wheelMonitor: Any?
 
     private let horizons: [Double] = [1, 3, 6, 12, 24]
 
@@ -114,19 +127,34 @@ struct PopoverChartView: View {
         let useMmol = store.config.useMmol
         let low = store.config.lowThreshold
         let high = store.config.highThreshold
-        let visible = store.entries
-        let forecast = store.forecast
+        let history = mirror.historySensor
+        let visible = history == nil ? store.entries : (mirror.historyTrace?.entries ?? [])
+        let peers = history == nil && store.activeSource == .mirror
+            ? mirror.sensorSelection.comparisonTraces(in: mirror.liveTraces, primaryID: mirror.selectedSensor?.id) : []
+        let forecast: [ForecastPoint] = history == nil ? store.forecast : []
         let showForecast: Bool = {
             guard !forecast.isEmpty, let latest = store.latestEntry else { return false }
             return Date().timeIntervalSince(latest.timestamp) < 10 * 60
         }()
 
         VStack(spacing: 0) {
-            topBar(palette: palette, visible: visible)
+            topBar(palette: palette, history: history)
+            if let history {
+                HStack {
+                    Label("Chart history: \(mirror.sensorDisplayName(history))", systemImage: "clock")
+                    Spacer()
+                    Text(visible.isEmpty ? "No readings" : "Readings and stats stay live")
+                }
+                .font(ThemeFont.mono(10))
+                .foregroundStyle(palette.textDim)
+                .padding(.bottom, 4)
+            } else if !peers.isEmpty {
+                comparisonLegend(peers: peers, palette: palette)
+            }
             ZStack(alignment: .top) {
                 chartBody(
                     palette: palette, useMmol: useMmol, low: low, high: high,
-                    visible: visible,
+                    visible: visible, peers: peers, isHistory: history != nil,
                     forecast: showForecast ? forecast : []
                 )
                 readoutPill(palette: palette, visible: visible)
@@ -135,8 +163,11 @@ struct PopoverChartView: View {
             .monospacedDigit()
         }
         .padding(8)
-        // Pinch travels the AppKit event stream (SwiftUI recognizers never
-        // see trackpad gestures in this window); see installWheelMonitor.
+        .onChange(of: mirror.historySensorName) {
+            zoom.reset()
+            hoverDate = nil
+            isDragging = false
+        }
         // Keyboard zoom (panel-key permitting): guaranteed non-gesture path.
         .onKeyPress("+") { zoom.zoom(by: 1.5, around: zoom.hoverDate); return .handled }
         .onKeyPress("=") { zoom.zoom(by: 1.5, around: zoom.hoverDate); return .handled }
@@ -146,7 +177,7 @@ struct PopoverChartView: View {
 
     // MARK: Top overlay bar
 
-    private func topBar(palette: Palette, visible: [GlucoseEntry]) -> some View {
+    private func topBar(palette: Palette, history: MirrorSensor?) -> some View {
         HStack(spacing: 4) {
             ForEach(horizons, id: \.self) { h in
                 Button(h == 24 ? "24h" : "\(Int(h))h") {
@@ -187,11 +218,21 @@ struct PopoverChartView: View {
             .background(Capsule().fill(palette.grid.opacity(0.18)))
             .foregroundStyle(palette.textDim)
             .help("Zoom out")
+            if history != nil {
+                Button("Back to live") { mirror.returnToLiveChart() }
+                    .buttonStyle(.plain)
+                    .font(ThemeFont.mono(10, weight: .semibold))
+                    .foregroundStyle(palette.textMain)
+                    .padding(.horizontal, 4)
+            }
             // Explicit way back: appears whenever the viewport left live
             // follow (pinch / pan), so explorations never strand the chart.
-            if zoom.xRange != nil || zoom.yShiftFrac != 0 {
-                Button { zoom.reset() } label: {
-                    Label("Live", systemImage: "arrow.clockwise")
+            if !zoom.isFollowingLive || (history != nil && zoom.yShiftFrac != 0) {
+                Button {
+                    if history == nil { zoom.returnToLive() }
+                    else { zoom.reset() }
+                } label: {
+                    Label(history == nil ? "Live" : "Reset", systemImage: "arrow.clockwise")
                 }
                 .buttonStyle(.plain)
                 .font(ThemeFont.mono(10, weight: .semibold))
@@ -199,7 +240,7 @@ struct PopoverChartView: View {
                 .padding(.vertical, 3)
                 .background(Capsule().fill(palette.line.opacity(0.28)))
                 .foregroundStyle(palette.textMain)
-                .help("Return to live follow")
+                .help(history == nil ? "Follow latest readings at this zoom" : "Reset history view")
             }
         }
         .padding(.bottom, 4)
@@ -244,7 +285,8 @@ struct PopoverChartView: View {
             return "\(f.string(from: start)) → \(f.string(from: end)) (\(dur))  ·  Δ \(fmt(delta))  ·  Min \(fmt(lo)) / Max \(fmt(hi))  ·  Mean \(fmt(mean))"
         }
         if !isDragging, let hov = hoverDate, let near = nearest(to: hov, in: pool) {
-            let m = store.metrics(at: near)
+            let index = visible.lastIndex { $0.id == near.id }
+            let m = index.map { VelocityMetrics.metrics(for: visible, at: $0) } ?? .flat
             let useMmol = store.config.useMmol
             let f = DateFormatter(); f.dateFormat = "HH:mm"
             let v = useMmol ? near.mmol : near.sgv
@@ -271,14 +313,16 @@ struct PopoverChartView: View {
 
     private func chartBody(
         palette: Palette, useMmol: Bool, low: Double, high: Double,
-        visible: [GlucoseEntry], forecast: [ForecastPoint]
+        visible: [GlucoseEntry], peers: [MirrorTrace], isHistory: Bool, forecast: [ForecastPoint]
     ) -> some View {
         func yValue(_ e: GlucoseEntry) -> Double { useMmol ? e.mmol : e.sgv }
         func yForecast(_ p: ForecastPoint) -> Double { useMmol ? p.valueMmol : p.valueMmol * GlucoseEntry.mgdlToMmol }
         let yFloor: Double = useMmol ? 2.2 : 2.2 * GlucoseEntry.mgdlToMmol
         // `visible` is the full retained history (panning may roam past the
         // horizon pills); the auto-follow domain still opens on the horizon.
-        let horizonCutoff = Date().addingTimeInterval(-store.horizonHours * 3600)
+        let anchor = isHistory ? (visible.last?.timestamp ?? Date()) : Date()
+        let horizonCutoff = anchor.addingTimeInterval(-store.horizonHours * 3600)
+        let bounds = peers.flatMap { [$0.entries.first?.timestamp, $0.entries.last?.timestamp].compactMap { $0 } }
         let autoEntries = visible.filter { $0.timestamp >= horizonCutoff }
         let xDomain: ClosedRange<Date> = {
             let base = autoEntries.isEmpty ? visible : autoEntries
@@ -286,26 +330,33 @@ struct PopoverChartView: View {
                 let now = Date()
                 return now.addingTimeInterval(-24 * 3600)...now
             }
-            let end = forecast.last?.date ?? last
-            let paddedEnd = max(end, last.addingTimeInterval(store.horizonHours * 3600 * 0.02))
-            return first...paddedEnd
+            let start = max(horizonCutoff, min(first, bounds.min() ?? first))
+            let newest = max(last, bounds.max() ?? last)
+            let end = forecast.last?.date ?? newest
+            let paddedEnd = max(end, newest.addingTimeInterval(store.horizonHours * 3600 * 0.02))
+            return min(start, first)...paddedEnd
         }()
         // Manual viewport (pinch / ⌘-scroll / two-finger pan) overrides the
         // auto-follow domain. Everything below scopes to the in-view window
         // so zooming reveals full 1-minute detail, auto-fits Y, and keeps
         // pins/readouts local to what is actually on screen.
-        let effectiveXDomain = zoom.xRange ?? xDomain
+        let effectiveXDomain = zoom.range(following: xDomain) ?? xDomain
         let inView: [GlucoseEntry] = {
             let pool = visible.filter { effectiveXDomain.contains($0.timestamp) }
             return pool.isEmpty ? visible : pool
         }()
         let sampled = Downsampler.lttb(inView, threshold: 360)
+        let comparisons = peers.map { trace in
+            let pool = trace.entries.filter { effectiveXDomain.contains($0.timestamp) }
+            return ComparisonPlot(id: trace.id, segments: MirrorTrace.segments(pool).filter { $0.count > 1 },
+                                  color: Self.comparisonColor(id: trace.id, scheme: colorScheme))
+        }
         // NOTE: yTop must be computed in DISPLAY units. It was previously
         // computed in mmol unconditionally, so in mg/dL mode the domain came
         // out as 39.6...12 (upper < lower) and Swift Charts crashed when the
         // popover opened. Guard the ordering defensively.
         let yTop: Double = {
-            let mx = inView.map(yValue).max() ?? (useMmol ? 10 : 10 * GlucoseEntry.mgdlToMmol)
+            let mx = (inView.map(yValue) + comparisons.flatMap { $0.segments.flatMap { $0.map(yValue) } }).max() ?? (useMmol ? 10 : 10 * GlucoseEntry.mgdlToMmol)
             // Forecast ceiling includes the cone top, in display units.
             let fm: Double = forecast.map { p in
                 yForecast(p) + ForecastCone.halfWidth(offsetMinutes: p.offsetMinutes, useMmol: useMmol)
@@ -315,15 +366,14 @@ struct PopoverChartView: View {
             let top = max(floor2, mx + span, fm + span / 1.5)
             return max(top, yFloor + (useMmol ? 5.0 : 90.0))
         }()
-        // Snapshot keeps the trackpad-gesture mapping live.
-        // Snapshot keeps the trackpad-gesture mapping live. Deferred past
-        // the render pass: writing observable state during body evaluation
-        // can freeze this view's updates (stale chart beside a live list).
-        if let ef = store.entries.first, let el = store.entries.last {
+        // Defer this observable update until after the render pass.
+        if let ef = visible.first, let el = visible.last {
             let auto = xDomain
-            let future = store.forecast.last?.date ?? el.timestamp
+            let fullFirst = min(ef.timestamp, bounds.min() ?? ef.timestamp)
+            let fullLast = max(el.timestamp, bounds.max() ?? el.timestamp)
+            let future = max(fullLast, forecast.last?.date ?? fullLast)
             DispatchQueue.main.async {
-                zoom.snapshot(auto: auto, fullFirst: ef.timestamp, fullLast: el.timestamp, futureBound: future)
+                zoom.snapshot(auto: auto, fullFirst: fullFirst, fullLast: fullLast, futureBound: future)
             }
         }
 
@@ -370,6 +420,7 @@ struct PopoverChartView: View {
                 )
                 .interpolationMethod(.catmullRom)
             }
+            comparisonMarks(comparisons, useMmol: useMmol)
             // Main curve with threshold-aware vertical gradient
             ForEach(sampled) { e in
                 LineMark(
@@ -448,7 +499,7 @@ struct PopoverChartView: View {
                     }
             }
             // Highlighted reading from the stream hover
-            if let hid = store.highlightedEntryID,
+            if !isHistory, let hid = store.highlightedEntryID,
                let h = visible.first(where: { $0.id == hid }) {
                 PointMark(x: .value("Time", h.timestamp), y: .value("Glucose", yValue(h)))
                     .foregroundStyle(.white)
@@ -508,13 +559,11 @@ struct PopoverChartView: View {
                     .onContinuousHover { phase in
                         switch phase {
                         case .active(let location):
-                            zoom.isHovered = true
                             guard !isDragging else { return }
                             let d = date(at: location, proxy: proxy, geo: geo)
                             hoverDate = d
                             zoom.hoverDate = d
                         case .ended:
-                            zoom.isHovered = false
                             zoom.hoverDate = nil
                             if !isDragging { hoverDate = nil }
                         @unknown default:
@@ -558,51 +607,67 @@ struct PopoverChartView: View {
                     }
             }
         }
-        .onAppear(perform: installWheelMonitor)
-        .onDisappear(perform: removeWheelMonitor)
+        .background(ChartTrackpadSurface(zoom: zoom).allowsHitTesting(false))
     }
 
-    // MARK: Trackpad gestures (scroll / pinch never reach SwiftUI gestures)
+    private struct ComparisonPlot: Identifiable {
+        let id: String
+        let segments: [[GlucoseEntry]]
+        let color: Color
+    }
 
-    private func installWheelMonitor() {
-        guard wheelMonitor == nil else { return }
-        let z = zoom
-        // Pinch + scroll share one AppKit tap: SwiftUI gesture recognizers
-        // never receive trackpad pinches in a status-item window, but the
-        // event stream always sees them. Pinch is unambiguous, so it zooms
-        // wherever the pointer rests (around the chart cursor if present).
-        wheelMonitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .magnify]) { event in
-            if event.type == .magnify {
-                z.zoom(by: 1 + Double(event.magnification), around: z.hoverDate)
-                return nil
+    static func comparisonColor(id: String, scheme: ColorScheme) -> Color {
+        // Stable across launches and across sensors entering/leaving the chart.
+        let hash = id.utf8.reduce(UInt64(14_695_981_039_346_656_037)) { ($0 ^ UInt64($1)) &* 1_099_511_628_211 }
+        let tones = scheme == .dark ? ["#A5A3D9", "#C39AAE", "#9CB68A"] : ["#706CA6", "#9A637D", "#627E52"]
+        return Color(hex: tones[Int(hash % UInt64(tones.count))])
+    }
+
+    private func comparisonLegend(peers: [MirrorTrace], palette: Palette) -> some View {
+        HStack(spacing: 10) {
+            if let sensor = mirror.selectedSensor {
+                legendItem(name: mirror.sensorDisplayName(sensor), color: palette.line, lineWidth: 1.8)
+                    .accessibilityLabel("Live source: \(mirror.sensorDisplayName(sensor))")
+                    .help("Live source: \(mirror.sensorLabel(sensor))")
             }
-            guard z.isHovered else { return event }
-            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-            if flags.contains(.command) {
-                // ⌘-scroll is deliberate: zoom even over the list/footer.
-                let step: Double = event.hasPreciseScrollingDeltas
-                    ? Double(event.scrollingDeltaY) * 0.01
-                    : (event.scrollingDeltaY > 0 ? 0.3 : -0.3)
-                z.zoom(by: 1 + step, around: z.hoverDate)
-                return nil
+            ForEach(peers) { peer in
+                legendItem(name: mirror.sensorDisplayName(peer.sensor), color: Self.comparisonColor(id: peer.id, scheme: colorScheme), lineWidth: 1.25)
+                    .accessibilityLabel("Comparison: \(mirror.sensorDisplayName(peer.sensor))")
+                    .help("Comparison only: \(mirror.sensorLabel(peer.sensor))")
             }
-            if flags.contains(.shift) {
-                let h = max(1, Double(z.plotSize.height))
-                z.panY(byFraction: -Double(event.scrollingDeltaY) / h)
-                return nil
-            }
-            let dx = event.scrollingDeltaX != 0
-                ? Double(event.scrollingDeltaX)
-                : Double(event.scrollingDeltaY)
-            z.panX(bySeconds: -dx / z.pxPerSec)
-            return nil
+            Spacer(minLength: 0)
         }
+        .font(ThemeFont.mono(10))
+        .lineLimit(1)
+        .padding(.bottom, 4)
     }
 
-    private func removeWheelMonitor() {
-        if let m = wheelMonitor {
-            NSEvent.removeMonitor(m)
-            wheelMonitor = nil
+    private func legendItem(name: String, color: Color, lineWidth: CGFloat) -> some View {
+        HStack(spacing: 4) {
+            Path { path in
+                path.move(to: CGPoint(x: 0, y: 1))
+                path.addLine(to: CGPoint(x: 17, y: 1))
+            }
+            .stroke(color, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+            .frame(width: 17, height: 2)
+            Text(name)
+        }
+        .foregroundStyle(color)
+    }
+
+    @ChartContentBuilder
+    private func comparisonMarks(_ comparisons: [ComparisonPlot], useMmol: Bool) -> some ChartContent {
+        ForEach(comparisons) { comparison in
+            ForEach(comparison.segments.indices, id: \.self) { segment in
+                ForEach(Downsampler.lttb(comparison.segments[segment], threshold: 180)) { entry in
+                    LineMark(x: .value("Time", entry.timestamp),
+                             y: .value("Comparison glucose", entry.displayValue(useMmol: useMmol)),
+                             series: .value("Sensor trace", "peer-\(comparison.id)-\(segment)"))
+                        .foregroundStyle(comparison.color)
+                        .lineStyle(StrokeStyle(lineWidth: 1.25, lineCap: .round, lineJoin: .round))
+                        .interpolationMethod(.linear)
+                }
+            }
         }
     }
 
@@ -611,5 +676,87 @@ struct PopoverChartView: View {
         guard let plotFrame = proxy.plotFrame else { return nil }
         let origin = geo[plotFrame].origin
         return proxy.value(atX: location.x - origin.x, as: Date.self)
+    }
+}
+
+
+// MenuBarExtra can keep the SwiftUI view alive while closing its window.
+// Bind the monitor to the actual NSWindow, not SwiftUI onAppear/onDisappear.
+private struct ChartTrackpadSurface: NSViewRepresentable {
+    let zoom: PopoverZoomState
+
+    func makeNSView(context: Context) -> TrackpadView {
+        let view = TrackpadView()
+        view.zoom = zoom
+        return view
+    }
+
+    func updateNSView(_ view: TrackpadView, context: Context) { view.zoom = zoom }
+
+    static func dismantleNSView(_ view: TrackpadView, coordinator: ()) { view.detach() }
+
+    final class TrackpadView: NSView {
+        var zoom: PopoverZoomState?
+        private var monitor: Any?
+        private var wasVisible = false
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            detach()
+            guard let window else { return }
+            NotificationCenter.default.addObserver(self, selector: #selector(windowVisibilityChanged(_:)),
+                name: NSWindow.didChangeOcclusionStateNotification, object: window)
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .magnify]) { [weak self] event in
+                guard let self else { return event }
+                return self.route(event)
+            }
+            visibilityChanged()
+        }
+
+        func detach() {
+            NotificationCenter.default.removeObserver(self)
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+            wasVisible = false
+            zoom?.hoverDate = nil
+        }
+
+        @objc private func windowVisibilityChanged(_ notification: Notification) {
+            visibilityChanged()
+        }
+
+        private func visibilityChanged() {
+            guard let window else { return }
+            let visible = window.isVisible && window.occlusionState.contains(.visible)
+            guard wasVisible != visible else { return }
+            wasVisible = visible
+            if zoom?.hoverDate != nil { zoom?.hoverDate = nil }
+        }
+
+        private func route(_ event: NSEvent) -> NSEvent? {
+            guard let window, window.isVisible,
+                  (event.window ?? NSApp.keyWindow) === window, let zoom else { return event }
+            let point = event.window == nil ? window.convertPoint(fromScreen: event.locationInWindow) : event.locationInWindow
+            let overChart = bounds.contains(convert(point, from: nil))
+            if event.type == .magnify {
+                zoom.zoom(by: 1 + Double(event.magnification), around: overChart ? zoom.hoverDate : nil)
+                return nil
+            }
+            guard overChart else { return event }
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            if flags.contains(.command) {
+                let step = event.hasPreciseScrollingDeltas
+                    ? Double(event.scrollingDeltaY) * 0.01
+                    : (event.scrollingDeltaY > 0 ? 0.3 : -0.3)
+                zoom.zoom(by: 1 + step, around: zoom.hoverDate)
+            } else if flags.contains(.shift) {
+                let h = max(1, Double(zoom.plotSize.height))
+                zoom.panY(byFraction: -Double(event.scrollingDeltaY) / h)
+            } else {
+                let dx = event.scrollingDeltaX != 0 ? event.scrollingDeltaX : event.scrollingDeltaY
+                zoom.panX(bySeconds: -Double(dx) / zoom.pxPerSec)
+            }
+            return nil
+        }
     }
 }

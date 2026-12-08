@@ -7,9 +7,12 @@ import AppKit
 // telemetry polling at launch — previously polling only began when the
 // popover was first opened.
 
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var statusPopover: StatusPopoverController?
+
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.setActivationPolicy(.accessory)
+        statusPopover = StatusPopoverController()
         GlucoseStore.shared.startPolling()
         MirrorController.shared.start()
     }

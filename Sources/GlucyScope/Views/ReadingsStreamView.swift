@@ -7,13 +7,22 @@ struct ReadingsStreamView: View {
     @Environment(\.colorScheme) private var colorScheme
 
     @State private var statsPage = 0
-    @State private var hoveredID: Int64?
+    @State private var hoveredID: ReadingStreamRow.ID?
 
     var body: some View {
         let palette = Palette.current(colorScheme)
+        let mirror = MirrorController.shared
+        let traces = mirror.selectedHistoryTraces
+        let multisensor = traces.count > 1
+        let primaryID = mirror.selectedSensor?.id
         VStack(spacing: 0) {
             headerControl(palette: palette)
-            streamList(palette: palette)
+            if multisensor {
+                let rows = ReadingStreamRow.aligned(traces, fiveMinute: store.streamMode5m)
+                alignedStream(rows: rows, traces: traces, primaryID: primaryID, palette: palette)
+            } else {
+                streamList(rows: ReadingStreamRow.sample(store.entries, fiveMinute: store.streamMode5m), palette: palette)
+            }
             tirRibbon(palette: palette)
             statsFooter(palette: palette)
         }
@@ -36,7 +45,7 @@ struct ReadingsStreamView: View {
                 }
             }
             .background(Capsule().fill(palette.grid.opacity(0.18)))
-            .help(store.streamMode5m ? "5-minute steps — 10 rows ≈ 45 minutes" : "Every reading (1-minute cadence)")
+            .help(store.streamMode5m ? "About five minutes between readings from each sensor" : "Every available reading at its original time")
         }
         .padding(.bottom, 4)
     }
@@ -53,50 +62,76 @@ struct ReadingsStreamView: View {
 
     // MARK: Rows
 
-    private var displayRows: [(entry: GlucoseEntry, metrics: VelocityMetrics)] {
-        let desc = store.entries.reversed() as [GlucoseEntry]
-        guard !desc.isEmpty else { return [] }
-        let filtered: [GlucoseEntry]
-        if store.streamMode5m {
-            var out: [GlucoseEntry] = []
-            var lastKept: GlucoseEntry?
-            for e in desc {
-                if let l = lastKept {
-                    let gapMin = Double(l.date - e.date) / 60000.0
-                    if gapMin >= 4.5 { out.append(e); lastKept = e }
-                } else {
-                    out.append(e); lastKept = e
-                }
-                if out.count >= 60 { break }
-            }
-            filtered = out
-        } else {
-            filtered = Array(desc.prefix(60))
-        }
-        return filtered.map { e in (e, store.metrics(at: e)) }
-    }
-
-    private func streamList(palette: Palette) -> some View {
+    private func streamList(rows: [ReadingStreamRow], palette: Palette) -> some View {
         ScrollView(.vertical, showsIndicators: false) {
             LazyVStack(spacing: 1) {
-                ForEach(Array(displayRows.enumerated()), id: \.element.entry.id) { idx, row in
-                    rowView(index: idx, entry: row.entry, metrics: row.metrics, palette: palette)
+                ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                    let (time, first) = timestampLabel(date: row.entry.timestamp,
+                                                       previous: index > 0 ? rows[index - 1].entry.timestamp : nil)
+                    rowView(row, time: time, first: first, palette: palette)
                 }
             }
         }
         .frame(height: 215)
     }
 
-    private func timestampLabel(index: Int, rows: [(entry: GlucoseEntry, metrics: VelocityMetrics)]) -> (String, Bool) {
-        let entry = rows[index].entry
+    private static let sensorWidth: CGFloat = 50
+
+    private func alignedStream(rows: [ReadingStreamRow.Aligned], traces: [MirrorTrace], primaryID: String?, palette: Palette) -> some View {
+        return ScrollView(.vertical, showsIndicators: false) {
+            LazyVStack(spacing: 1) {
+                ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                    let (time, first) = timestampLabel(date: row.timestamp,
+                                                       previous: index > 0 ? rows[index - 1].timestamp : nil)
+                    HStack(spacing: 4) {
+                        ForEach(traces.indices, id: \.self) { column in
+                            let reading = row.readings[column]
+                            let primary = traces[column].id == primaryID
+                            HStack(spacing: 2) {
+                                if let reading {
+                                    Text(reading.entry.formattedValue(useMmol: store.config.useMmol))
+                                        .font(ThemeFont.mono(primary ? 14 : 12, weight: first ? .semibold : .regular))
+                                    Text(reading.metrics.trendArrow)
+                                        .font(ThemeFont.ui(primary ? 12 : 10))
+                                }
+                            }
+                            .foregroundStyle(sensorColor(traces[column].id, primaryID: primaryID, palette: palette))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                            .frame(width: Self.sensorWidth)
+                            .help(reading.map { "\(traces[column].sensor.family) · \(Self.hourMinute($0.entry.timestamp))" } ?? "")
+                        }
+                        Spacer(minLength: 0)
+                        Text(time)
+                            .font(ThemeFont.mono(14, weight: first ? .semibold : .regular))
+                            .foregroundStyle(palette.textDim)
+                    }
+                    .padding(.vertical, 1.5)
+                    .padding(.horizontal, 4)
+                    .contentShape(Rectangle())
+                    .onHover { hovering in
+                        let id = primaryID.flatMap { primary in
+                            row.readings.compactMap { $0 }.first { $0.sensor?.id == primary }?.entry.id
+                        }
+                        if hovering { store.highlightedEntryID = id }
+                        else if store.highlightedEntryID == id { store.highlightedEntryID = nil }
+                    }
+                }
+            }
+        }
+        .frame(height: 215)
+    }
+
+    private func sensorColor(_ id: String, primaryID: String?, palette: Palette) -> Color {
+        id == primaryID ? palette.line : PopoverChartView.comparisonColor(id: id, scheme: colorScheme)
+    }
+
+    private func timestampLabel(date: Date, previous: Date?) -> (String, Bool) {
+        guard let previous else { return (Self.hourMinute(date), true) }
         let cal = Calendar.current
-        let isFirst = index == 0
-        if isFirst { return (Self.hourMinute(entry.timestamp), true) }
-        let prev = rows[index - 1].entry.timestamp
-        let hourChanged = cal.component(.hour, from: entry.timestamp) != cal.component(.hour, from: prev)
-            || !cal.isDate(entry.timestamp, inSameDayAs: prev)
-        if hourChanged { return (Self.hourMinute(entry.timestamp), false) }
-        return (Self.minuteOnly(entry.timestamp), false)
+        let hourChanged = cal.component(.hour, from: date) != cal.component(.hour, from: previous)
+            || !cal.isDate(date, inSameDayAs: previous)
+        return (hourChanged ? Self.hourMinute(date) : Self.minuteOnly(date), false)
     }
 
     private static func hourMinute(_ d: Date) -> String {
@@ -107,15 +142,17 @@ struct ReadingsStreamView: View {
         let f = DateFormatter(); f.dateFormat = ":mm"; return f.string(from: d)
     }
 
-    private func rowView(index: Int, entry: GlucoseEntry, metrics: VelocityMetrics, palette: Palette) -> some View {
-        let rows = displayRows
-        let (timeStr, isBold) = index < rows.count ? timestampLabel(index: index, rows: rows) : ("", false)
-        let isHover = hoveredID == entry.id
+    private func rowView(_ row: ReadingStreamRow, time: String, first: Bool, palette: Palette) -> some View {
+        let entry = row.entry
+        let metrics = row.metrics
+        let isHover = hoveredID == row.id
         let valueColor: Color = entry.mmol < store.config.lowThreshold ? palette.low
             : (entry.mmol > store.config.highThreshold ? palette.high : palette.textMain)
+        let d = store.config.useMmol ? metrics.delta5mMmol : metrics.delta5mMmol * GlucoseEntry.mgdlToMmol
+        let delta = store.config.useMmol ? String(format: "%+.1f", d) : String(format: "%+.0f", d)
         return HStack(spacing: 4) {
             Text(entry.formattedValue(useMmol: store.config.useMmol))
-                .font(ThemeFont.mono(14, weight: isBold ? .semibold : .regular))
+                .font(ThemeFont.mono(14, weight: first ? .semibold : .regular))
                 .foregroundStyle(valueColor)
                 .frame(width: 44, alignment: .leading)
             Text(metrics.trendArrow)
@@ -124,13 +161,12 @@ struct ReadingsStreamView: View {
                 .frame(width: 16)
             Spacer()
             if isHover {
-                let d = store.config.useMmol ? metrics.delta5mMmol : metrics.delta5mMmol * GlucoseEntry.mgdlToMmol
-                Text(store.config.useMmol ? String(format: "%+.1f", d) : String(format: "%+.0f", d))
+                Text(delta)
                     .font(ThemeFont.mono(10))
                     .foregroundStyle(palette.textLabel)
             }
-            Text(timeStr)
-                .font(ThemeFont.mono(14, weight: isBold ? .semibold : .regular))
+            Text(time)
+                .font(ThemeFont.mono(14, weight: first ? .semibold : .regular))
                 .foregroundStyle(palette.textDim)
         }
         .padding(.vertical, 1.5)
@@ -138,8 +174,13 @@ struct ReadingsStreamView: View {
         .background(isHover ? palette.grid.opacity(0.25) : Color.clear)
         .clipShape(RoundedRectangle(cornerRadius: 4))
         .onHover { hovering in
-            hoveredID = hovering ? entry.id : nil
-            store.highlightedEntryID = hovering ? entry.id : nil
+            if hovering {
+                hoveredID = row.id
+                store.highlightedEntryID = entry.id
+            } else if hoveredID == row.id {
+                hoveredID = nil
+                store.highlightedEntryID = nil
+            }
         }
     }
 
@@ -206,5 +247,75 @@ struct ReadingsStreamView: View {
         .contentShape(Rectangle())
         .onTapGesture { statsPage = (statsPage + 1) % 3 }
         .help("Click to cycle A1C/SD → TIR/CV → GMI/Avg")
+    }
+}
+
+
+// MARK: - Sensor-attributed history
+
+struct ReadingStreamRow: Identifiable {
+    struct ID: Hashable {
+        let sensor: String?
+        let time: Int64
+    }
+
+    let entry: GlucoseEntry
+    let metrics: VelocityMetrics
+    let sensor: MirrorSensor?
+    var id: ID { ID(sensor: sensor?.id, time: entry.id) }
+
+    /// Downsample each sensor independently. Never average sources, invent a
+    /// value, or attach one sensor's trend to another sensor's reading.
+    static func sample(_ entries: [GlucoseEntry], fiveMinute: Bool,
+                       sensor: MirrorSensor? = nil) -> [Self] {
+        var rows: [Self] = []
+        var last: Int64?
+        for index in entries.indices.reversed() {
+            let entry = entries[index]
+            if fiveMinute, let last, last - entry.date < 270_000 { continue }
+            rows.append(Self(entry: entry, metrics: VelocityMetrics.metrics(for: entries, at: index),
+                             sensor: sensor))
+            last = entry.date
+            if rows.count == 60 { break }
+        }
+        return rows
+    }
+
+    struct Aligned: Identifiable {
+        struct ID: Hashable {
+            let timeSlot: Int64
+            let offset: Int
+        }
+        let id: ID
+        let readings: [ReadingStreamRow?]
+        var timestamp: Date { Date(timeIntervalSince1970: Double(id.timeSlot) / 1000) }
+    }
+
+    /// Keep a fixed column per sensor. A time slot contains only actual
+    /// observations in that minute (or five-minute window), never carry-over.
+    static func aligned(_ traces: [MirrorTrace], fiveMinute: Bool) -> [Aligned] {
+        let bucket: Int64 = fiveMinute ? 300_000 : 60_000
+        var slots: [Int64: [[ReadingStreamRow]]] = [:]
+        for (column, trace) in traces.enumerated() {
+            var previous: Int64?
+            var count = 0
+            for index in trace.entries.indices.reversed() {
+                let entry = trace.entries[index]
+                let slot = (entry.date / bucket) * bucket
+                if fiveMinute && slot == previous { continue }
+                previous = slot
+                slots[slot, default: Array(repeating: [], count: traces.count)][column].append(
+                    Self(entry: entry, metrics: VelocityMetrics.metrics(for: trace.entries, at: index), sensor: trace.sensor))
+                count += 1
+                if count == 60 { break }
+            }
+        }
+        return slots.keys.sorted(by: >).flatMap { timeSlot -> [Aligned] in
+            guard let columns = slots[timeSlot], let count = columns.map(\.count).max() else { return [] }
+            return (0..<count).map { offset in
+                Aligned(id: .init(timeSlot: timeSlot, offset: offset),
+                        readings: columns.map { $0.indices.contains(offset) ? $0[offset] : nil })
+            }
+        }
     }
 }

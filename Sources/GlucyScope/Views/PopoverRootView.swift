@@ -6,10 +6,10 @@ import AppKit
 struct PopoverRootView: View {
     @Environment(GlucoseStore.self) private var store
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         let palette = Palette.current(colorScheme)
+        let extraWidth = CGFloat(max(0, MirrorController.shared.selectedHistoryTraces.count - 2)) * 54
         VStack(spacing: 0) {
             HStack(spacing: 0) {
                 PopoverChartView()
@@ -18,13 +18,13 @@ struct PopoverRootView: View {
                     .fill(palette.grid.opacity(0.12))
                     .frame(width: 1)
                 ReadingsStreamView()
-                    .frame(width: 185)
+                    .frame(width: 185 + extraWidth)
             }
             .frame(height: 306)
             statusFooter(palette: palette)
                 .frame(height: 24)
         }
-        .frame(width: 720, height: 330)
+        .frame(width: 720 + extraWidth, height: 330)
         .background(.regularMaterial)
     }
 
