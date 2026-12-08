@@ -123,10 +123,21 @@ struct MirrorPairing: Codable, Hashable, Identifiable, Sendable {
     /// Default rendezvous host: JugglucoNG hostselect(label) = crc32 % list.
     static let defaultRendezvousHosts = ["a.juggluco.nl", "mx.juggluco.nl", "azure.juggluco.nl", "ipv6.juggluco.nl"]
 
+    /// Android's bundled hosts alternate between two independent services.
+    /// Use the same hash-selected primary and the next host for failover.
+    static func rendezvousHosts(for iceLabel: String, customHost: String) -> [String] {
+        if !customHost.isEmpty { return [customHost] }
+        let index = rendezvousHostIndex(for: iceLabel)
+        return [defaultRendezvousHosts[index], defaultRendezvousHosts[(index + 1) % defaultRendezvousHosts.count]]
+    }
+
     static func defaultRendezvousHost(for iceLabel: String) -> String {
+        defaultRendezvousHosts[rendezvousHostIndex(for: iceLabel)]
+    }
+
+    private static func rendezvousHostIndex(for iceLabel: String) -> Int {
         let crc = CRC32.checksum(iceLabel.utf8)
-        // C: int hash = crc32 % n with an int destination — crc32 is uLong.
-        return defaultRendezvousHosts[Int(crc % UInt32(defaultRendezvousHosts.count))]
+        return Int(crc % UInt32(defaultRendezvousHosts.count))
     }
 
     /// JugglucoNG keeps 16 label *bytes*; stay ASCII so nothing is cut mid-character.
