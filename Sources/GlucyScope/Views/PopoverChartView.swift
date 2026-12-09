@@ -138,6 +138,10 @@ struct PopoverChartView: View {
         )
         let effectiveXDomain = zoom.range(following: viewport.auto) ?? viewport.auto
 
+        let cursor = (!isDragging ? hoverDate : nil).flatMap {
+            ChartCursor(date: $0, primary: visible, peers: peers, domain: effectiveXDomain)
+        }
+
         VStack(spacing: 0) {
             topBar(palette: palette, history: history)
             if let history {
@@ -156,9 +160,9 @@ struct PopoverChartView: View {
                 chartBody(
                     palette: palette, useMmol: useMmol, low: low, high: high,
                     visible: visible, peers: peers, isHistory: history != nil,
-                    forecast: visibleForecast, effectiveXDomain: effectiveXDomain
+                    forecast: visibleForecast, effectiveXDomain: effectiveXDomain, cursor: cursor
                 )
-                readoutPill(palette: palette, visible: visible, domain: effectiveXDomain)
+                readoutPill(palette: palette, visible: visible, domain: effectiveXDomain, cursor: cursor)
                     .padding(.top, 2)
             }
             .monospacedDigit()
@@ -251,27 +255,47 @@ struct PopoverChartView: View {
         .padding(.bottom, 4)
     }
 
-    private func readoutPill(palette: Palette, visible: [GlucoseEntry], domain: ClosedRange<Date>) -> some View {
-        Group {
-            if let text = readoutText(visible: visible, domain: domain) {
+    private func readoutPill(
+        palette: Palette, visible: [GlucoseEntry], domain: ClosedRange<Date>, cursor: ChartCursor?
+    ) -> some View {
+        let range = rangeReadout(visible: visible, domain: domain)
+        return Group {
+            if let text = range {
                 Text(text)
-                    .font(ThemeFont.mono(10, weight: .medium))
-                    .foregroundStyle(palette.textMain)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .glassCapsule(stroke: palette.grid)
+            } else if let cursor {
+                HStack(spacing: 6) {
+                    Text(cursor.timestamp.formatted(.verbatim("\(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased)):\(minute: .twoDigits)", timeZone: .current, calendar: .current)))
+                    ForEach(cursor.samples) { sample in
+                        Text(cursorLabel(sample))
+                            .foregroundStyle(sample.id.map { Self.comparisonColor(id: $0, scheme: colorScheme) }
+                                             ?? palette.textMain)
+                    }
+                }
             }
         }
+        .font(ThemeFont.mono(10, weight: .medium))
+        .foregroundStyle(palette.textMain)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 4)
+        .glassCapsule(stroke: palette.grid)
+        .opacity(cursor != nil || range != nil ? 1 : 0)
+        .allowsHitTesting(false)
     }
 
-    private func readoutText(visible: [GlucoseEntry], domain: ClosedRange<Date>) -> String? {
-        guard (isDragging && dragStart != nil && dragEnd != nil) || (!isDragging && hoverDate != nil) else {
-            return nil
-        }
+    private func cursorLabel(_ sample: ChartCursor.Sample) -> String {
+        let useMmol = store.config.useMmol
+        let m = sample.metrics
+        let value = sample.entry.formattedValue(useMmol: useMmol)
+        let d5 = useMmol ? m.delta5mMmol : m.delta5mMmol * GlucoseEntry.mgdlToMmol
+        let delta = useMmol ? String(format: "%+.1f", d5) : String(format: "%+.0f", d5)
+        return "\(value) \(m.trendArrow) · \(delta) (5m)"
+    }
+
+    private func rangeReadout(visible: [GlucoseEntry], domain: ClosedRange<Date>) -> String? {
         // Use the range shown in this render, not the last gesture snapshot.
-        let inView = visible.filter { domain.contains($0.timestamp) }
-        let pool = inView.isEmpty ? visible : inView
         if isDragging, let a = dragStart, let b = dragEnd {
+            let inView = visible.filter { domain.contains($0.timestamp) }
+            let pool = inView.isEmpty ? visible : inView
             let start = min(a, b), end = max(a, b)
             let slice = pool.filter { $0.timestamp >= start && $0.timestamp <= end }
             guard !slice.isEmpty else { return nil }
@@ -288,29 +312,7 @@ struct PopoverChartView: View {
             }
             return "\(f.string(from: start)) → \(f.string(from: end)) (\(dur))  ·  Δ \(fmt(delta))  ·  Min \(fmt(lo)) / Max \(fmt(hi))  ·  Mean \(fmt(mean))"
         }
-        if !isDragging, let hov = hoverDate, let near = nearest(to: hov, in: pool) {
-            let index = visible.lastIndex { $0.id == near.id }
-            let m = index.map { VelocityMetrics.metrics(for: visible, at: $0) } ?? .flat
-            let useMmol = store.config.useMmol
-            let f = DateFormatter(); f.dateFormat = "HH:mm"
-            let v = useMmol ? near.mmol : near.sgv
-            let vs = useMmol ? String(format: "%.1f", v) : String(format: "%.0f", v)
-            let d5 = useMmol ? m.delta5mMmol : m.delta5mMmol * GlucoseEntry.mgdlToMmol
-            let d5s = useMmol ? String(format: "%+.1f", d5) : String(format: "%+.0f", d5)
-            return "\(f.string(from: near.timestamp))  ·  \(vs) \(m.trendArrow)  ·  \(d5s) (5m)"
-        }
         return nil
-    }
-
-    private func nearest(to date: Date, in entries: [GlucoseEntry]) -> GlucoseEntry? {
-        guard !entries.isEmpty else { return nil }
-        var best = entries[0]
-        var bestDist = abs(best.timestamp.timeIntervalSince(date))
-        for e in entries.dropFirst() {
-            let d = abs(e.timestamp.timeIntervalSince(date))
-            if d < bestDist { bestDist = d; best = e }
-        }
-        return best
     }
 
     // MARK: Chart
@@ -349,7 +351,7 @@ struct PopoverChartView: View {
     private func chartBody(
         palette: Palette, useMmol: Bool, low: Double, high: Double,
         visible: [GlucoseEntry], peers: [MirrorTrace], isHistory: Bool, forecast: [ForecastPoint],
-        effectiveXDomain: ClosedRange<Date>
+        effectiveXDomain: ClosedRange<Date>, cursor: ChartCursor?
     ) -> some View {
         func yValue(_ e: GlucoseEntry) -> Double { useMmol ? e.mmol : e.sgv }
         func yForecast(_ p: ForecastPoint) -> Double { useMmol ? p.valueMmol : p.valueMmol * GlucoseEntry.mgdlToMmol }
@@ -513,16 +515,15 @@ struct PopoverChartView: View {
                     .symbolSize(30)
             }
             // Hover cursor (scoped to the on-screen window while zoomed)
-            if !isDragging, let hov = hoverDate {
-                let pool = visible.filter { effectiveXDomain.contains($0.timestamp) }
-                if let near = nearest(to: hov, in: pool.isEmpty ? visible : pool) {
-                    RuleMark(x: .value("Cursor", near.timestamp))
-                        .foregroundStyle(palette.textLabel.opacity(0.5))
-                        .lineStyle(StrokeStyle(lineWidth: 1))
-                    PointMark(x: .value("Time", near.timestamp), y: .value("Glucose", yValue(near)))
-                        .foregroundStyle(palette.line)
+            if let cursor {
+                RuleMark(x: .value("Cursor", cursor.timestamp))
+                    .foregroundStyle(palette.textLabel.opacity(0.5))
+                    .lineStyle(StrokeStyle(lineWidth: 1))
+                ForEach(cursor.samples) { sample in
+                    PointMark(x: .value("Time", sample.entry.timestamp), y: .value("Glucose", yValue(sample.entry)))
+                        .foregroundStyle(sample.id.map { Self.comparisonColor(id: $0, scheme: colorScheme) } ?? palette.line)
                         .symbol(.circle)
-                        .symbolSize(40)
+                        .symbolSize(sample.id == nil ? 40 : 30)
                 }
             }
         }
@@ -760,5 +761,54 @@ private struct ChartTrackpadSurface: NSViewRepresentable {
             }
             return nil
         }
+    }
+}
+
+
+/// Snap to actual in-window samples; omit comparison values too far from the cursor.
+struct ChartCursor {
+    struct Sample: Identifiable {
+        let id: String?
+        let entry: GlucoseEntry
+        let metrics: VelocityMetrics
+    }
+
+    let timestamp: Date
+    let samples: [Sample]
+
+    init?(date: Date, primary: [GlucoseEntry], peers: [MirrorTrace], domain: ClosedRange<Date>) {
+        let main = Self.sample(in: primary, near: date, id: nil, domain: domain)
+        let anchor = main?.entry.timestamp ?? date
+        var readings = main.map { [$0] } ?? []
+        // Half a five-minute sample interval still pairs sensors on different clocks.
+        let comparisonTolerance: TimeInterval = 2.5 * 60
+        for trace in peers {
+            if let sample = Self.sample(in: trace.entries, near: anchor, id: trace.id, domain: domain),
+               abs(sample.entry.timestamp.timeIntervalSince(anchor)) <= comparisonTolerance {
+                readings.append(sample)
+            }
+        }
+        guard let first = readings.first else { return nil }
+        timestamp = first.entry.timestamp
+        samples = readings
+    }
+
+    private static func sample(
+        in entries: [GlucoseEntry], near date: Date, id: String?, domain: ClosedRange<Date>
+    ) -> Sample? {
+        // Entries are time-sorted. Only the two neighbors can be closest.
+        var lower = 0, upper = entries.count
+        while lower < upper {
+            let middle = lower + (upper - lower) / 2
+            if entries[middle].timestamp < date { lower = middle + 1 }
+            else { upper = middle }
+        }
+        let candidates = [lower - 1, lower].filter {
+            entries.indices.contains($0) && domain.contains(entries[$0].timestamp)
+        }
+        guard let i = candidates.min(by: {
+            abs(entries[$0].timestamp.timeIntervalSince(date)) < abs(entries[$1].timestamp.timeIntervalSince(date))
+        }) else { return nil }
+        return Sample(id: id, entry: entries[i], metrics: VelocityMetrics.metrics(for: entries, at: i))
     }
 }
