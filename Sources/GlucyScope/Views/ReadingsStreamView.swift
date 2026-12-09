@@ -109,7 +109,8 @@ struct ReadingsStreamView: View {
                             .foregroundStyle(palette.textDim)
                     }
                     .padding(.vertical, 1)
-                    .padding(.horizontal, 4)
+                    .padding(.leading, 10)
+                    .padding(.trailing, 4)
                     .contentShape(Rectangle())
                     .onHover { hovering in
                         let id = primaryID.flatMap { primary in
