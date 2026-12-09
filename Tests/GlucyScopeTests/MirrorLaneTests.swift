@@ -28,4 +28,18 @@ final class MirrorLaneTests: XCTestCase {
         let plain = MirrorController.series(readings, sensor: sensor(viewMode: 0), lane: .auto, profile: profile)
         XCTAssertEqual(plain.map(\.sgv), [100, 102])
     }
+
+    func testOverridesSurviveReloadWithoutChangingAnotherSensorOrPairing() {
+        let phone = UUID()
+        let otherPhone = UUID()
+        var choices = MirrorLanePreferences(fallback: .autoCalibrated)
+        choices.set(.auto, pairing: phone, sensorID: "aidex")
+        choices.set(.followPhone, pairing: phone, sensorID: "other")
+        let reloaded = MirrorLanePreferences(fallback: choices.fallback, overrides: choices.overrides)
+        XCTAssertEqual(reloaded.lane(pairing: phone, sensorID: "aidex"), .auto)
+        XCTAssertEqual(reloaded.lane(pairing: phone, sensorID: "ican"), .autoCalibrated)
+        XCTAssertEqual(reloaded.lane(pairing: phone, sensorID: "other"), .followPhone)
+        XCTAssertEqual(reloaded.lane(pairing: otherPhone, sensorID: "aidex"), .autoCalibrated)
+        XCTAssertEqual(MirrorLanePreferences().lane(pairing: phone, sensorID: "new"), .followPhone)
+    }
 }
