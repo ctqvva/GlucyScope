@@ -100,18 +100,26 @@ struct MirrorSettingsSections: View {
         Section {
             if !mirror.selectableSensors.isEmpty {
                 ForEach(mirror.selectableSensors) { sensor in
-                    Toggle(mirror.sensorLabel(sensor), isOn: Binding(
-                        get: { mirror.isChecked(sensor) },
-                        set: { _ in mirror.toggleSensor(sensor) }
-                    ))
-                    .toggleStyle(.checkbox)
+                    HStack {
+                        Toggle(mirror.sensorLabel(sensor), isOn: Binding(
+                            get: { mirror.isChecked(sensor) },
+                            set: { _ in mirror.toggleSensor(sensor) }
+                        ))
+                        .toggleStyle(.checkbox)
+                        Spacer()
+                        Picker("Value for \(mirror.sensorDisplayName(sensor))", selection: Binding(
+                            get: { mirror.lane(for: sensor) },
+                            set: { mirror.setLane($0, for: sensor) }
+                        )) {
+                            ForEach(MirrorLane.allCases) { lane in Text(lane.title).tag(lane) }
+                        }
+                        .labelsHidden()
+                        .fixedSize()
+                    }
                 }
                 if !mirror.sensorSelection.isAutomatic {
                     Button("Use automatic sensor") { mirror.useAutomaticSensor() }
                 }
-            }
-            Picker("Value", selection: $mirror.lane) {
-                ForEach(MirrorLane.allCases) { lane in Text(lane.title).tag(lane) }
             }
             if let sensor = mirror.selectedSensor {
                 LabeledContent("Phone shows", value: viewModeName(sensor.viewMode))
@@ -122,7 +130,7 @@ struct MirrorSettingsSections: View {
         } header: {
             Label("Mirrored sensors", systemImage: "sensor.tag.radiowaves.forward")
         } footer: {
-            Text("“Same as phone” follows the sensor's JugglucoNG view mode (Auto or Raw) and applies its fingerstick calibration exactly like the phone.")
+            Text("Value is set separately for each sensor. Auto uses the mirrored Auto value without applying another calibration in GlucyScope.")
                 .font(ThemeFont.ui(10))
         }
     }
@@ -251,12 +259,20 @@ struct MirrorSensorMenu: View {
                         }
                     }
                 }
-                Section("Value") {
-                    ForEach(MirrorLane.allCases) { lane in
-                        Button {
-                            mirror.lane = lane
-                        } label: {
-                            if lane == mirror.lane { Label(lane.title, systemImage: "checkmark") } else { Text(lane.title) }
+                let valueSensors = mirror.historySensor.map { [$0] }
+                    ?? mirror.selectableSensors.filter { mirror.isChecked($0) }
+                if !valueSensors.isEmpty {
+                    Section("Value") {
+                        ForEach(valueSensors) { sensor in
+                            Menu(mirror.sensorDisplayName(sensor)) {
+                                Picker("Value", selection: Binding(
+                                    get: { mirror.lane(for: sensor) },
+                                    set: { mirror.setLane($0, for: sensor) }
+                                )) {
+                                    ForEach(MirrorLane.allCases) { lane in Text(lane.title).tag(lane) }
+                                }
+                                .pickerStyle(.inline)
+                            }
                         }
                     }
                 }

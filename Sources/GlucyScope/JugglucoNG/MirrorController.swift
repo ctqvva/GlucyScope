@@ -26,6 +26,27 @@ enum MirrorLane: String, CaseIterable, Codable, Identifiable, Sendable {
     }
 }
 
+/// Overrides are local to a paired phone and the full mirrored sensor identity.
+struct MirrorLanePreferences: Sendable {
+    let fallback: MirrorLane
+    private(set) var overrides: [String: String]
+
+    init(fallback: MirrorLane = .followPhone, overrides: [String: String] = [:]) {
+        self.fallback = fallback
+        self.overrides = overrides
+    }
+
+    private func key(pairing: UUID, sensorID: String) -> String { "\(pairing.uuidString)/\(sensorID)" }
+
+    func lane(pairing: UUID, sensorID: String) -> MirrorLane {
+        overrides[key(pairing: pairing, sensorID: sensorID)].flatMap(MirrorLane.init(rawValue:)) ?? fallback
+    }
+
+    mutating func set(_ lane: MirrorLane, pairing: UUID, sensorID: String) {
+        overrides[key(pairing: pairing, sensorID: sensorID)] = lane.rawValue
+    }
+}
+
 struct DiscoveredPhone: Identifiable, Hashable, Sendable {
     var id: String { name }
     let name: String
@@ -62,11 +83,20 @@ final class MirrorController {
     private(set) var sensorSelection: MirrorSensorSelection {
         didSet { UserDefaults.standard.set(sensorSelection.names, forKey: "GlucyScope.mirror.sensors") }
     }
-    var lane: MirrorLane {
-        didSet {
-            UserDefaults.standard.set(lane.rawValue, forKey: "GlucyScope.mirror.lane")
-            if lane != oldValue { scheduleReload(immediate: true) }
-        }
+    private var displayedPairingID: UUID?
+    private var lanePreferences: MirrorLanePreferences
+
+    func lane(for sensor: MirrorSensor) -> MirrorLane {
+        guard let displayedPairingID else { return lanePreferences.fallback }
+        return lanePreferences.lane(pairing: displayedPairingID, sensorID: sensor.id)
+    }
+
+    func setLane(_ lane: MirrorLane, for sensor: MirrorSensor) {
+        guard let displayedPairingID, sensors.contains(where: { $0.id == sensor.id }),
+              lane != self.lane(for: sensor) else { return }
+        lanePreferences.set(lane, pairing: displayedPairingID, sensorID: sensor.id)
+        UserDefaults.standard.set(lanePreferences.overrides, forKey: "GlucyScope.mirror.sensorLanes")
+        scheduleReload(immediate: true)
     }
 
     @ObservationIgnored private var connections: [UUID: MirrorConnection] = [:]
@@ -85,7 +115,11 @@ final class MirrorController {
         let preferences = UserDefaults.standard
         let legacy = preferences.string(forKey: "GlucyScope.mirror.sensor").map { [$0] } ?? []
         sensorSelection = MirrorSensorSelection(names: preferences.stringArray(forKey: "GlucyScope.mirror.sensors") ?? legacy)
-        lane = MirrorLane(rawValue: UserDefaults.standard.string(forKey: "GlucyScope.mirror.lane") ?? "") ?? .followPhone
+        // Preserve the old global choice for sensors that have no override yet.
+        let fallback = preferences.string(forKey: "GlucyScope.mirror.lane")
+            .flatMap(MirrorLane.init(rawValue:)) ?? .followPhone
+        lanePreferences = MirrorLanePreferences(fallback: fallback, overrides:
+            preferences.dictionary(forKey: "GlucyScope.mirror.sensorLanes") as? [String: String] ?? [:])
         pairings = MirrorPairingStore.load()
     }
 
@@ -387,6 +421,7 @@ final class MirrorController {
         expirationTask?.cancel()
         guard let pairing = pairings.first(where: { $0.enabled && stores[$0.id] != nil }),
               let store = stores[pairing.id] else {
+            displayedPairingID = nil
             sensors = []
             profiles = [:]
             liveTraces = []
@@ -398,7 +433,7 @@ final class MirrorController {
             GlucoseStore.shared.withdrawMirrorSeries()
             return
         }
-        let lane = self.lane
+        let lanePreferences = self.lanePreferences
         let historyName = historySensorName
         let selection = sensorSelection
         let liveProfiles = profilesByPairing[pairing.id] ?? [:]
@@ -418,6 +453,7 @@ final class MirrorController {
             // Finished sensors are only read on request, never used for the live feed.
             let traces = list.reversed().compactMap { sensor -> MirrorTrace? in
                 guard !sensor.finished || sensor.name == historyName || selection.names.contains(sensor.id) else { return nil }
+                let lane = lanePreferences.lane(pairing: pairing.id, sensorID: sensor.id)
                 let entries = Self.series(MirrorSensorData.readings(for: sensor, in: store),
                                           sensor: sensor, lane: lane, profile: Self.profile(for: sensor, in: found))
                 return MirrorTrace(sensor: sensor, entries: entries)
@@ -426,6 +462,7 @@ final class MirrorController {
         }.value
         guard !Task.isCancelled else { return }
 
+        displayedPairingID = pairing.id
         sensors = loaded.0
         profiles = loaded.1
         let now = Date()
