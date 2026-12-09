@@ -24,18 +24,15 @@ final class PopoverZoomState {
     /// Vertical offset as a fraction of the Y span (±1 max). Fractional so
     /// no data-span state is needed to clamp it.
     var yShiftFrac: Double = 0
-    var hoverDate: Date?
-    // Geometry snapshot refreshed from effect-time callbacks only — never
-    // during body evaluation (mid-render writes can freeze view updates).
-    // Full-history bounds (panning/zoom-out may go past the horizon pills).
-    var autoRange: ClosedRange<Date> = Date()...Date()
-    var autoSpan: TimeInterval = 86400
-    var dataFirst: Date = .distantPast
-    var dataLast: Date = .distantFuture
-    var fullSpan: TimeInterval = 86400
-    /// Right roam limit: the prediction line end (else the latest reading).
-    var futureBound: Date = .distantFuture
-    var plotSize: CGSize = .zero
+    // Gesture inputs mirror the rendered viewport, but must not invalidate it.
+    // Observing a freshly computed autoRange here used to make each chart
+    // render schedule another render, even when no readings had changed.
+    @ObservationIgnored var hoverDate: Date?
+    @ObservationIgnored private var autoRange: ClosedRange<Date> = Date()...Date()
+    @ObservationIgnored private var dataFirst: Date = .distantPast
+    @ObservationIgnored private var fullSpan: TimeInterval = 86400
+    @ObservationIgnored private var futureBound: Date = .distantFuture
+    @ObservationIgnored var plotSize: CGSize = .zero
 
     func reset() {
         manualRange = nil
@@ -50,14 +47,10 @@ final class PopoverZoomState {
     }
 
     func snapshot(auto: ClosedRange<Date>, fullFirst: Date, fullLast: Date, futureBound: Date) {
-        if autoRange != auto { autoRange = auto }
-        if dataFirst != fullFirst { dataFirst = fullFirst }
-        if dataLast != fullLast { dataLast = fullLast }
-        if self.futureBound != futureBound { self.futureBound = futureBound }
-        let fspan = max(3600, fullLast.timeIntervalSince(fullFirst))
-        if fullSpan != fspan { fullSpan = fspan }
-        let span = max(3600, auto.upperBound.timeIntervalSince(auto.lowerBound))
-        if autoSpan != span { autoSpan = span }
+        autoRange = auto
+        dataFirst = fullFirst
+        self.futureBound = futureBound
+        fullSpan = max(3600, fullLast.timeIntervalSince(fullFirst))
     }
 
     var pxPerSec: Double {
@@ -132,10 +125,18 @@ struct PopoverChartView: View {
         let peers = history == nil && store.activeSource == .mirror
             ? mirror.sensorSelection.comparisonTraces(in: mirror.liveTraces, primaryID: mirror.selectedSensor?.id) : []
         let forecast: [ForecastPoint] = history == nil ? store.forecast : []
+        let now = Date()
         let showForecast: Bool = {
             guard !forecast.isEmpty, let latest = store.latestEntry else { return false }
-            return Date().timeIntervalSince(latest.timestamp) < 10 * 60
+            return now.timeIntervalSince(latest.timestamp) < 10 * 60
         }()
+
+        let visibleForecast = showForecast ? forecast : []
+        let viewport = chartViewport(
+            visible: visible, peers: peers, forecast: visibleForecast,
+            anchor: history == nil ? now : (visible.last?.timestamp ?? now)
+        )
+        let effectiveXDomain = zoom.range(following: viewport.auto) ?? viewport.auto
 
         VStack(spacing: 0) {
             topBar(palette: palette, history: history)
@@ -155,14 +156,18 @@ struct PopoverChartView: View {
                 chartBody(
                     palette: palette, useMmol: useMmol, low: low, high: high,
                     visible: visible, peers: peers, isHistory: history != nil,
-                    forecast: showForecast ? forecast : []
+                    forecast: visibleForecast, effectiveXDomain: effectiveXDomain
                 )
-                readoutPill(palette: palette, visible: visible)
+                readoutPill(palette: palette, visible: visible, domain: effectiveXDomain)
                     .padding(.top, 2)
             }
             .monospacedDigit()
         }
         .padding(8)
+        .onChange(of: viewport, initial: true) {
+            zoom.snapshot(auto: viewport.auto, fullFirst: viewport.fullFirst,
+                          fullLast: viewport.fullLast, futureBound: viewport.futureBound)
+        }
         .onChange(of: mirror.historySensorName) {
             zoom.reset()
             hoverDate = nil
@@ -246,9 +251,9 @@ struct PopoverChartView: View {
         .padding(.bottom, 4)
     }
 
-    private func readoutPill(palette: Palette, visible: [GlucoseEntry]) -> some View {
+    private func readoutPill(palette: Palette, visible: [GlucoseEntry], domain: ClosedRange<Date>) -> some View {
         Group {
-            if let text = readoutText(visible: visible) {
+            if let text = readoutText(visible: visible, domain: domain) {
                 Text(text)
                     .font(ThemeFont.mono(10, weight: .medium))
                     .foregroundStyle(palette.textMain)
@@ -259,14 +264,13 @@ struct PopoverChartView: View {
         }
     }
 
-    private func readoutText(visible: [GlucoseEntry]) -> String? {
-        // Readouts describe the on-screen window (while zoomed) or the full
-        // horizon (auto-follow).
-        let pool: [GlucoseEntry] = {
-            guard let window = zoom.xRange else { return visible }
-            let p = visible.filter { window.contains($0.timestamp) }
-            return p.isEmpty ? visible : p
-        }()
+    private func readoutText(visible: [GlucoseEntry], domain: ClosedRange<Date>) -> String? {
+        guard (isDragging && dragStart != nil && dragEnd != nil) || (!isDragging && hoverDate != nil) else {
+            return nil
+        }
+        // Use the range shown in this render, not the last gesture snapshot.
+        let inView = visible.filter { domain.contains($0.timestamp) }
+        let pool = inView.isEmpty ? visible : inView
         if isDragging, let a = dragStart, let b = dragEnd {
             let start = min(a, b), end = max(a, b)
             let slice = pool.filter { $0.timestamp >= start && $0.timestamp <= end }
@@ -311,24 +315,24 @@ struct PopoverChartView: View {
 
     // MARK: Chart
 
-    private func chartBody(
-        palette: Palette, useMmol: Bool, low: Double, high: Double,
-        visible: [GlucoseEntry], peers: [MirrorTrace], isHistory: Bool, forecast: [ForecastPoint]
-    ) -> some View {
-        func yValue(_ e: GlucoseEntry) -> Double { useMmol ? e.mmol : e.sgv }
-        func yForecast(_ p: ForecastPoint) -> Double { useMmol ? p.valueMmol : p.valueMmol * GlucoseEntry.mgdlToMmol }
-        let yFloor: Double = useMmol ? 2.2 : 2.2 * GlucoseEntry.mgdlToMmol
-        // `visible` is the full retained history (panning may roam past the
-        // horizon pills); the auto-follow domain still opens on the horizon.
-        let anchor = isHistory ? (visible.last?.timestamp ?? Date()) : Date()
+    private struct ChartViewport: Equatable {
+        let auto: ClosedRange<Date>
+        let fullFirst: Date
+        let fullLast: Date
+        let futureBound: Date
+    }
+
+    private func chartViewport(
+        visible: [GlucoseEntry], peers: [MirrorTrace], forecast: [ForecastPoint], anchor: Date
+    ) -> ChartViewport {
+        // Auto-follow opens on the horizon, but gestures may roam full history.
         let horizonCutoff = anchor.addingTimeInterval(-store.horizonHours * 3600)
         let bounds = peers.flatMap { [$0.entries.first?.timestamp, $0.entries.last?.timestamp].compactMap { $0 } }
         let autoEntries = visible.filter { $0.timestamp >= horizonCutoff }
         let xDomain: ClosedRange<Date> = {
             let base = autoEntries.isEmpty ? visible : autoEntries
             guard let first = base.first?.timestamp, let last = base.last?.timestamp else {
-                let now = Date()
-                return now.addingTimeInterval(-24 * 3600)...now
+                return anchor.addingTimeInterval(-24 * 3600)...anchor
             }
             let start = max(horizonCutoff, min(first, bounds.min() ?? first))
             let newest = max(last, bounds.max() ?? last)
@@ -336,11 +340,20 @@ struct PopoverChartView: View {
             let paddedEnd = max(end, newest.addingTimeInterval(store.horizonHours * 3600 * 0.02))
             return min(start, first)...paddedEnd
         }()
-        // Manual viewport (pinch / ⌘-scroll / two-finger pan) overrides the
-        // auto-follow domain. Everything below scopes to the in-view window
-        // so zooming reveals full 1-minute detail, auto-fits Y, and keeps
-        // pins/readouts local to what is actually on screen.
-        let effectiveXDomain = zoom.range(following: xDomain) ?? xDomain
+        let fullFirst = ([visible.first?.timestamp, bounds.min()].compactMap { $0 }).min() ?? xDomain.lowerBound
+        let fullLast = ([visible.last?.timestamp, bounds.max()].compactMap { $0 }).max() ?? xDomain.upperBound
+        return ChartViewport(auto: xDomain, fullFirst: fullFirst, fullLast: fullLast,
+                             futureBound: max(fullLast, forecast.last?.date ?? fullLast))
+    }
+
+    private func chartBody(
+        palette: Palette, useMmol: Bool, low: Double, high: Double,
+        visible: [GlucoseEntry], peers: [MirrorTrace], isHistory: Bool, forecast: [ForecastPoint],
+        effectiveXDomain: ClosedRange<Date>
+    ) -> some View {
+        func yValue(_ e: GlucoseEntry) -> Double { useMmol ? e.mmol : e.sgv }
+        func yForecast(_ p: ForecastPoint) -> Double { useMmol ? p.valueMmol : p.valueMmol * GlucoseEntry.mgdlToMmol }
+        let yFloor: Double = useMmol ? 2.2 : 2.2 * GlucoseEntry.mgdlToMmol
         let inView: [GlucoseEntry] = {
             let pool = visible.filter { effectiveXDomain.contains($0.timestamp) }
             return pool.isEmpty ? visible : pool
@@ -366,17 +379,6 @@ struct PopoverChartView: View {
             let top = max(floor2, mx + span, fm + span / 1.5)
             return max(top, yFloor + (useMmol ? 5.0 : 90.0))
         }()
-        // Defer this observable update until after the render pass.
-        if let ef = visible.first, let el = visible.last {
-            let auto = xDomain
-            let fullFirst = min(ef.timestamp, bounds.min() ?? ef.timestamp)
-            let fullLast = max(el.timestamp, bounds.max() ?? el.timestamp)
-            let future = max(fullLast, forecast.last?.date ?? fullLast)
-            DispatchQueue.main.async {
-                zoom.snapshot(auto: auto, fullFirst: fullFirst, fullLast: fullLast, futureBound: future)
-            }
-        }
-
         let yLow: Double = useMmol ? low : low * GlucoseEntry.mgdlToMmol
         let yHigh: Double = useMmol ? high : high * GlucoseEntry.mgdlToMmol
 
