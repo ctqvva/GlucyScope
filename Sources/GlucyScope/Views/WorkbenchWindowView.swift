@@ -115,30 +115,40 @@ struct WorkbenchWindowView: View {
 
     private func timelineBody(palette: Palette) -> some View {
         let slice = timelineSlice()
-        let sampled = Downsampler.lttb(slice, threshold: 900)
+        let sampled = Downsampler.chartSamples(slice, threshold: 900)
         let useMmol = store.config.useMmol
         let low = store.config.lowThreshold
         let high = store.config.highThreshold
         return VStack(spacing: 0) {
             kpiRibbon(entries: slice, palette: palette)
             Chart {
-                ForEach(sampled) { e in
+                ForEach(sampled) { sample in
+                    let e = sample.entry
                     AreaMark(
                         x: .value("Time", e.timestamp),
                         yStart: .value("Floor", useMmol ? 2.2 : 2.2 * GlucoseEntry.mgdlToMmol),
-                        yEnd: .value("Glucose", useMmol ? e.mmol : e.sgv)
+                        yEnd: .value("Glucose", useMmol ? e.mmol : e.sgv),
+                        series: .value("Segment", "area-\(sample.segmentStart)")
                     )
                     .foregroundStyle(palette.line.opacity(0.12).gradient)
                     .interpolationMethod(.catmullRom)
                 }
-                ForEach(sampled) { e in
+                ForEach(sampled) { sample in
+                    let e = sample.entry
                     LineMark(
                         x: .value("Time", e.timestamp),
-                        y: .value("Glucose", useMmol ? e.mmol : e.sgv)
+                        y: .value("Glucose", useMmol ? e.mmol : e.sgv),
+                        series: .value("Segment", "curve-\(sample.segmentStart)")
                     )
                     .foregroundStyle(palette.line)
                     .lineStyle(StrokeStyle(lineWidth: 1.5))
                     .interpolationMethod(.catmullRom)
+                }
+                ForEach(sampled.filter(\.isolated)) { sample in
+                    PointMark(x: .value("Time", sample.entry.timestamp),
+                              y: .value("Glucose", sample.entry.displayValue(useMmol: useMmol)))
+                        .foregroundStyle(palette.line)
+                        .symbolSize(12)
                 }
                 RuleMark(y: .value("Low", useMmol ? low : low * GlucoseEntry.mgdlToMmol))
                     .foregroundStyle(palette.refLow.opacity(0.7))

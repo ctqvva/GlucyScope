@@ -62,7 +62,7 @@ final class MirrorMultiSensorTests: XCTestCase {
         let entries = [0, 60_000, 360_000, 1_280_000, 1_340_000].map {
             GlucoseEntry(date: Int64($0), sgv: 110)
         }
-        XCTAssertEqual(MirrorTrace.segments(entries).map(\.count), [3, 2])
+        XCTAssertEqual(Downsampler.contiguousSegments(entries).map(\.count), [3, 2])
     }
 
     private func trace(_ name: String, current: Bool, offset: Int64) -> MirrorTrace {
