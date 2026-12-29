@@ -52,19 +52,6 @@ struct MirrorTrace: Identifiable, Equatable, Sendable {
             ?? live.first { $0.sensor.isCurrent }
             ?? live.first
     }
-
-    /// Break the comparison line across gaps rather than drawing fake readings.
-    static func segments(_ entries: [GlucoseEntry]) -> [[GlucoseEntry]] {
-        var segments: [[GlucoseEntry]] = []
-        for entry in entries {
-            if let last = segments.last?.last, entry.date - last.date <= 15 * 60_000 {
-                segments[segments.count - 1].append(entry)
-            } else {
-                segments.append([entry])
-            }
-        }
-        return segments
-    }
 }
 
 /// Empty preferences mean one automatically selected sensor, not all sensors.

@@ -360,10 +360,10 @@ struct PopoverChartView: View {
             let pool = visible.filter { effectiveXDomain.contains($0.timestamp) }
             return pool.isEmpty ? visible : pool
         }()
-        let sampled = Downsampler.lttb(inView, threshold: 360)
+        let sampled = Downsampler.chartSamples(inView, threshold: 360)
         let comparisons = peers.map { trace in
             let pool = trace.entries.filter { effectiveXDomain.contains($0.timestamp) }
-            return ComparisonPlot(id: trace.id, segments: MirrorTrace.segments(pool).filter { $0.count > 1 },
+            return ComparisonPlot(id: trace.id, segments: Downsampler.contiguousSegments(pool).filter { $0.count > 1 },
                                   color: Self.comparisonColor(id: trace.id, scheme: colorScheme))
         }
         // NOTE: yTop must be computed in DISPLAY units. It was previously
@@ -409,12 +409,13 @@ struct PopoverChartView: View {
 
         return Chart {
             // Area fill
-            ForEach(sampled) { e in
+            ForEach(sampled) { sample in
+                let e = sample.entry
                 AreaMark(
                     x: .value("Time", e.timestamp),
                     yStart: .value("Floor", yFloor),
                     yEnd: .value("Glucose", yValue(e)),
-                    series: .value("Kind", "Area")
+                    series: .value("Kind", "area-\(sample.segmentStart)")
                 )
                 .foregroundStyle(
                     LinearGradient(
@@ -426,11 +427,12 @@ struct PopoverChartView: View {
             }
             comparisonMarks(comparisons, useMmol: useMmol)
             // Main curve with threshold-aware vertical gradient
-            ForEach(sampled) { e in
+            ForEach(sampled) { sample in
+                let e = sample.entry
                 LineMark(
                     x: .value("Time", e.timestamp),
                     y: .value("Glucose", yValue(e)),
-                    series: .value("Kind", "Curve")
+                    series: .value("Kind", "curve-\(sample.segmentStart)")
                 )
                 .foregroundStyle(
                     LinearGradient(
@@ -445,6 +447,12 @@ struct PopoverChartView: View {
                 )
                 .lineStyle(StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
                 .interpolationMethod(.catmullRom)
+            }
+            ForEach(sampled.filter(\.isolated)) { sample in
+                PointMark(x: .value("Time", sample.entry.timestamp),
+                          y: .value("Glucose", sample.entry.displayValue(useMmol: useMmol)))
+                    .foregroundStyle(palette.line)
+                    .symbolSize(12)
             }
             // Forecast: thin muted "- - - - -" tail like the phone dashboard.
             // A neutral wash (not cyan) keeps it clearly apart from the solid

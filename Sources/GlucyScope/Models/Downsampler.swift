@@ -3,6 +3,37 @@ import Foundation
 // MARK: - Downsampler (Largest-Triangle-Three-Buckets + extrema lock)
 
 public enum Downsampler {
+    /// Split actual readings before downsampling: wide spacing between sampled points is not an outage.
+    static func contiguousSegments(_ entries: [GlucoseEntry]) -> [[GlucoseEntry]] {
+        var segments: [[GlucoseEntry]] = []
+        for entry in entries {
+            if let last = segments.last?.last, entry.date - last.date <= 15 * 60_000 {
+                segments[segments.count - 1].append(entry)
+            } else {
+                segments.append([entry])
+            }
+        }
+        return segments
+    }
+
+    struct ChartSample: Identifiable {
+        let entry: GlucoseEntry
+        let segmentStart: Int64
+        let isolated: Bool
+        var id: Int64 { entry.id }
+    }
+
+    /// Keep a proportional share of the plot budget per run, preserving endpoints and extrema.
+    static func chartSamples(_ entries: [GlucoseEntry], threshold: Int) -> [ChartSample] {
+        contiguousSegments(entries).flatMap { run -> [ChartSample] in
+            let budget = max(3, threshold * run.count / entries.count)
+            let start = run[0].date
+            return lttb(run, threshold: budget).map {
+                ChartSample(entry: $0, segmentStart: start, isolated: run.count == 1)
+            }
+        }
+    }
+
     /// Downsample `entries` (chronologically ascending) to at most
     /// `threshold` points using LTTB. Always preserves first/last and
     /// guarantees the global min/max entries are present.
